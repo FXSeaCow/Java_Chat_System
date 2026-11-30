@@ -3,6 +3,9 @@ package com.javachat.user.net;
 import com.javachat.shared.dto.AuthDtos.PresenceChangedEvent;
 import com.javachat.shared.json.Json;
 import com.javachat.shared.model.PresenceStatus;
+import com.javachat.shared.model.ChatMessage;
+import com.javachat.shared.model.ChatMessageStatus;
+import com.javachat.shared.model.ChatMessageType;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -22,16 +25,32 @@ public final class PresenceSocketClient implements AutoCloseable {
     private final int port;
     private final String token;
     private final Consumer<PresenceChangedEvent> onEvent;
+    private final Consumer<ChatMessage> onMessage;
+    private final Runnable onConnected;
     private final Thread worker;
     private volatile boolean running = true;
     private volatile Socket socket;
 
     public PresenceSocketClient(String host, int port, String token,
                                 Consumer<PresenceChangedEvent> onEvent) {
+        this(host, port, token, onEvent, message -> { });
+    }
+
+    public PresenceSocketClient(String host, int port, String token,
+                                Consumer<PresenceChangedEvent> onEvent,
+                                Consumer<ChatMessage> onMessage) {
+        this(host, port, token, onEvent, onMessage, () -> { });
+    }
+
+    public PresenceSocketClient(String host, int port, String token,
+                                Consumer<PresenceChangedEvent> onEvent,
+                                Consumer<ChatMessage> onMessage, Runnable onConnected) {
         this.host = host;
         this.port = port;
         this.token = token;
         this.onEvent = onEvent;
+        this.onMessage = onMessage;
+        this.onConnected = onConnected;
         worker = Thread.ofVirtual().name("chat-presence-events").start(this::run);
     }
 
@@ -43,10 +62,15 @@ public final class PresenceSocketClient implements AutoCloseable {
                 connection.setSoTimeout(15_000);
                 DataInputStream input = new DataInputStream(connection.getInputStream());
                 DataOutputStream output = new DataOutputStream(connection.getOutputStream());
-                send(output, "SYSTEM_HELLO_REQUEST", token);
+                UUID helloRequestId = send(output, "SYSTEM_HELLO_REQUEST", token);
                 Map<String, Object> hello = read(input);
-                if (!"SYSTEM_HELLO_RESPONSE".equals(hello.get("type"))
+                if (!"1.0".equals(hello.get("version"))
+                        || !helloRequestId.toString().equals(hello.get("requestId"))
+                        || !"SYSTEM_HELLO_RESPONSE".equals(hello.get("type"))
                         || !Boolean.TRUE.equals(Json.object(hello.get("payload")).get("authenticated"))) return;
+                // Reconcile after every connection, including the first one. Events arriving
+                // during the HTTP snapshot remain buffered on this socket until we read them.
+                onConnected.run();
                 while (running) {
                     try {
                         Map<String, Object> message = read(input);
@@ -56,6 +80,19 @@ public final class PresenceSocketClient implements AutoCloseable {
                                     ((Number) payload.get("userId")).longValue(),
                                     PresenceStatus.valueOf((String) payload.get("status")),
                                     Instant.parse((String) payload.get("changedAt"))));
+                        } else if ("MESSAGE_CREATED_EVENT".equals(message.get("type"))) {
+                            Map<String, Object> payload = Json.object(message.get("payload"));
+                            onMessage.accept(new ChatMessage(
+                                    ((Number) payload.get("id")).longValue(),
+                                    ((Number) payload.get("conversationId")).longValue(),
+                                    ((Number) payload.get("senderId")).longValue(),
+                                    payload.get("replyToId") instanceof Number reply ? reply.longValue() : null,
+                                    (String) payload.get("content"),
+                                    ChatMessageType.valueOf((String) payload.get("messageType")),
+                                    ChatMessageStatus.valueOf((String) payload.get("status")),
+                                    Instant.parse((String) payload.get("createdAt")),
+                                    payload.get("editedAt") instanceof String edited ? Instant.parse(edited) : null,
+                                    java.util.List.of()));
                         }
                     } catch (SocketTimeoutException idle) {
                         send(output, "SYSTEM_PING", null);
@@ -75,11 +112,12 @@ public final class PresenceSocketClient implements AutoCloseable {
         }
     }
 
-    private static void send(DataOutputStream output, String type, String authToken) throws IOException {
+    private static UUID send(DataOutputStream output, String type, String authToken) throws IOException {
+        UUID requestId = UUID.randomUUID();
         Map<String, Object> message = new java.util.LinkedHashMap<>();
         message.put("version", "1.0");
         message.put("type", type);
-        message.put("requestId", UUID.randomUUID().toString());
+        message.put("requestId", requestId.toString());
         message.put("timestamp", Instant.now().toString());
         message.put("authToken", authToken);
         message.put("payload", Map.of());
@@ -87,6 +125,7 @@ public final class PresenceSocketClient implements AutoCloseable {
         output.writeInt(bytes.length);
         output.write(bytes);
         output.flush();
+        return requestId;
     }
 
     private static Map<String, Object> read(DataInputStream input) throws IOException {

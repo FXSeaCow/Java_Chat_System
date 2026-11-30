@@ -1,6 +1,8 @@
 package com.javachat.user.net;
 
 import com.javachat.shared.json.Json;
+import com.javachat.shared.dto.ChatDtos.MessageHistoryResponse;
+import com.javachat.user.mock.MockChatStore;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -14,6 +16,7 @@ import java.util.Map;
 import java.util.List;
 import java.util.function.Consumer;
 import com.javachat.shared.dto.AuthDtos.PresenceChangedEvent;
+import com.javachat.shared.model.ChatMessage;
 
 /** HTTP client for the loopback Java server. Database credentials never enter requests. */
 public final class LiveApiClient {
@@ -31,6 +34,7 @@ public final class LiveApiClient {
             .connectTimeout(Duration.ofSeconds(5)).build();
     private final URI base;
     private volatile String token;
+    private volatile List<Long> onlineFriendIdsAtLogin = List.of();
 
     public LiveApiClient() throws IOException {
         String value = System.getenv().getOrDefault("JAVA_CHAT_API_URL", "http://127.0.0.1:8080");
@@ -45,15 +49,35 @@ public final class LiveApiClient {
         return request("GET", "/api/snapshot", null);
     }
 
+    public MessageHistoryResponse messageHistory(long conversationId, Long beforeId, int limit)
+            throws IOException {
+        String path = "/api/messages/history?conversationId=" + conversationId + "&limit=" + limit
+                + (beforeId == null ? "" : "&beforeId=" + beforeId);
+        Map<String, Object> page = request("GET", path, null);
+        Long next = page.get("nextBeforeMessageId") instanceof Number number ? number.longValue() : null;
+        return new MessageHistoryResponse(MockChatStore.parseMessageRows(page), next,
+                Boolean.TRUE.equals(page.get("hasMore")));
+    }
+
     public List<Long> onlineFriendIds() throws IOException {
         return Json.array(request("GET", "/api/presence", null).get("onlineFriendIds"))
                 .stream().map(value -> ((Number) value).longValue()).toList();
     }
 
     public PresenceSocketClient listenForPresence(Consumer<PresenceChangedEvent> onEvent) {
+        return listenForEvents(onEvent, message -> { });
+    }
+
+    public PresenceSocketClient listenForEvents(Consumer<PresenceChangedEvent> onEvent,
+                                               Consumer<ChatMessage> onMessage) {
+        return listenForEvents(onEvent, onMessage, () -> { });
+    }
+
+    public PresenceSocketClient listenForEvents(Consumer<PresenceChangedEvent> onEvent,
+                                               Consumer<ChatMessage> onMessage, Runnable onConnected) {
         if (token == null) throw new IllegalStateException("Login is required");
         int port = Integer.parseInt(System.getenv().getOrDefault("JAVA_CHAT_TCP_PORT", "9090"));
-        return new PresenceSocketClient(base.getHost(), port, token, onEvent);
+        return new PresenceSocketClient(base.getHost(), port, token, onEvent, onMessage, onConnected);
     }
 
     public Map<String, Object> post(String path, Map<String, Object> body) throws IOException {
@@ -64,7 +88,13 @@ public final class LiveApiClient {
         Map<String, Object> result = post("/api/auth/login", Map.of(
                 "login", login, "password", password));
         token = String.valueOf(result.get("token"));
+        onlineFriendIdsAtLogin = Json.array(result.get("onlineFriendIds")).stream()
+                .map(value -> ((Number) value).longValue()).toList();
         return ((Number) result.get("userId")).longValue();
+    }
+
+    public List<Long> onlineFriendIdsAtLogin() {
+        return onlineFriendIdsAtLogin;
     }
 
     public void logout() throws IOException {

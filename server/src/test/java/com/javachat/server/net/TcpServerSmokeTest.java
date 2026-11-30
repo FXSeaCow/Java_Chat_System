@@ -43,12 +43,14 @@ public final class TcpServerSmokeTest {
             }
         };
         try (TcpServer server = new TcpServer(loopback, 0, authentication);
+             Socket anonymousHello = new Socket(loopback, server.port());
              Socket first = new Socket(loopback, server.port());
              Socket second = new Socket(loopback, server.port())) {
+            anonymousHello.setSoTimeout(2_000);
             first.setSoTimeout(2_000);
             second.setSoTimeout(2_000);
             UUID helloId = UUID.randomUUID();
-            Map<String, Object> hello = exchange(first, Map.of("version", "1.0",
+            Map<String, Object> hello = exchange(anonymousHello, Map.of("version", "1.0",
                     "type", "SYSTEM_HELLO_REQUEST", "requestId", helloId.toString(), "payload", Map.of()));
             require("SYSTEM_HELLO_RESPONSE".equals(hello.get("type")), "HELLO response missing");
             require(helloId.toString().equals(hello.get("requestId")), "Request ID changed");
@@ -86,6 +88,12 @@ public final class TcpServerSmokeTest {
                     "Second client missed presence event");
             require(((Number) Json.object(event.get("payload")).get("userId")).longValue() == 9L,
                     "Presence event had the wrong user");
+
+            server.publishMessage(Map.of("id", 42L, "conversationId", 3L, "content", "hello"), Set.of(7L));
+            require("MESSAGE_CREATED_EVENT".equals(read(first).get("type")),
+                    "First client missed message event");
+            require("MESSAGE_CREATED_EVENT".equals(read(second).get("type")),
+                    "Second client missed message event");
 
             Map<String, Object> logout = exchange(first, Map.of("version", "1.0",
                     "type", "AUTH_LOGOUT_REQUEST", "requestId", UUID.randomUUID().toString(), "payload", Map.of()));

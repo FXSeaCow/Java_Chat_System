@@ -53,6 +53,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** Main chat shell: conversation list on the left, chat panel on the right. */
 public final class MainFrame extends JFrame {
@@ -680,6 +681,22 @@ public final class MainFrame extends JFrame {
     /** Called after MESSAGE_HISTORY_RESPONSE for the selected conversation. */
     public void setMessages(long conversationId, List<ChatMessage> messages) {
         if (chat.conversationId() == conversationId) chat.setMessages(messages);
+    }
+
+    public long activeConversationId() {
+        return chat.conversationId();
+    }
+
+    public void setHistoryLoadState(long conversationId, boolean hasMore, boolean loading, boolean failed) {
+        chat.setHistoryLoadState(conversationId, hasMore, loading, failed);
+    }
+
+    public void setHistoryPage(long conversationId, List<ChatMessage> messages, boolean hasMore) {
+        chat.setHistoryPage(conversationId, messages, hasMore);
+    }
+
+    public void setLoadOlderMessagesListener(LongConsumer listener) {
+        chat.setLoadOlderListener(listener);
     }
 
     /** Called after MESSAGE_CREATED_EVENT or a successful send response. */

@@ -78,6 +78,7 @@ public final class ConversationListPanel extends JPanel {
     private final JPanel center = new JPanel(new BorderLayout());
     private boolean unreadOnly;
     private Consumer<ConversationSummary> selectionListener = ignored -> { };
+    private boolean updatingConversations;
     private Runnable findPeopleListener = () -> { };
     private Runnable createGroupListener = () -> { };
     private Runnable manageGroupListener = () -> { };
@@ -168,7 +169,8 @@ public final class ConversationListPanel extends JPanel {
         list.setFixedCellHeight(68);
         list.setBorder(BorderFactory.createEmptyBorder(2, 8, 8, 8));
         list.addListSelectionListener(event -> {
-            if (!event.getValueIsAdjusting()) selectionListener.accept(list.getSelectedValue());
+            if (!event.getValueIsAdjusting() && !updatingConversations)
+                selectionListener.accept(list.getSelectedValue());
         });
         scroll.setBorder(null);
         scroll.getViewport().setBackground(ChatTheme.MILK);
@@ -223,18 +225,26 @@ public final class ConversationListPanel extends JPanel {
     /** Call on the Swing event dispatch thread after receiving a list response. */
     public void setConversations(List<ConversationSummary> conversations) {
         long selectedId = list.getSelectedValue() == null ? -1 : list.getSelectedValue().conversation().id();
-        all.clear();
-        if (conversations != null) {
-            all.addAll(conversations.stream().filter(item -> item != null && item.conversation() != null).toList());
-        }
-        all.sort(Comparator.comparing(ConversationListPanel::activity, Comparator.nullsLast(Comparator.reverseOrder())));
-        refresh();
-        for (int i = 0; i < model.size(); i++) {
-            if (model.get(i).conversation().id() == selectedId) {
-                list.setSelectedIndex(i);
-                break;
+        updatingConversations = true;
+        try {
+            all.clear();
+            if (conversations != null) {
+                all.addAll(conversations.stream().filter(item -> item != null && item.conversation() != null).toList());
             }
+            all.sort(Comparator.comparing(ConversationListPanel::activity, Comparator.nullsLast(Comparator.reverseOrder())));
+            refresh();
+            for (int i = 0; i < model.size(); i++) {
+                if (model.get(i).conversation().id() == selectedId) {
+                    list.setSelectedIndex(i);
+                    break;
+                }
+            }
+        } finally {
+            updatingConversations = false;
         }
+        if (list.getSelectedValue() != null) selectionListener.accept(list.getSelectedValue());
+        else if (selectedId >= 0 && all.stream().noneMatch(item -> item.conversation().id() == selectedId))
+            selectionListener.accept(null);
     }
 
     private void refresh() {

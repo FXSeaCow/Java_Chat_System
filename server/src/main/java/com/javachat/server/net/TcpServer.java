@@ -55,7 +55,20 @@ public final class TcpServer implements AutoCloseable {
         Map<String, Object> event = envelope(MessageType.USER_PRESENCE_CHANGED_EVENT, null,
                 Map.of("userId", userId, "status", status.name(), "changedAt", Instant.now().toString()));
         for (ClientSession session : clients) {
-            if (recipients.contains(session.userId)) {
+            if (session.ready && recipients.contains(session.userId)) {
+                try {
+                    session.send(event);
+                } catch (IOException error) {
+                    session.close();
+                }
+            }
+        }
+    }
+
+    public void publishMessage(Map<String, Object> message, Set<Long> recipients) {
+        Map<String, Object> event = envelope(MessageType.MESSAGE_CREATED_EVENT, null, message);
+        for (ClientSession session : clients) {
+            if (session.ready && recipients.contains(session.userId)) {
                 try {
                     session.send(event);
                 } catch (IOException error) {
@@ -96,10 +109,13 @@ public final class TcpServer implements AutoCloseable {
                 byte[] bytes = new byte[length];
                 input.readFully(bytes);
                 Map<String, Object> response;
+                boolean failedHello = false;
                 UUID requestId = null;
                 try {
                     Map<String, Object> request = Json.object(
                             Json.parse(new String(bytes, StandardCharsets.UTF_8)));
+                    boolean helloRequest = "SYSTEM_HELLO_REQUEST".equals(request.get("type"));
+                    failedHello = helloRequest;
                     if (request.get("requestId") instanceof String id) {
                         try {
                             requestId = UUID.fromString(id);
@@ -108,6 +124,8 @@ public final class TcpServer implements AutoCloseable {
                         }
                     }
                     response = dispatch(request, session, client.getInetAddress().getHostAddress());
+                    failedHello = helloRequest
+                            && !Boolean.TRUE.equals(Json.object(response.get("payload")).get("authenticated"));
                 } catch (IllegalArgumentException error) {
                     response = envelope(MessageType.ERROR_RESPONSE, requestId,
                             Map.of("error", "Invalid request"));
@@ -117,6 +135,8 @@ public final class TcpServer implements AutoCloseable {
                             Map.of("error", "Authentication service unavailable"));
                 }
                 session.send(response);
+                session.ready = session.userId >= 0;
+                if (failedHello) return;
             }
         } catch (IOException error) {
             // Disconnects and idle timeouts affect only this client.
@@ -203,6 +223,7 @@ public final class TcpServer implements AutoCloseable {
     private static final class ClientSession {
         private volatile String token;
         private volatile long userId = -1;
+        private volatile boolean ready;
         private Socket socket;
         private DataOutputStream output;
 

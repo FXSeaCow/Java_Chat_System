@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 /** Loopback-only authenticated API for the desktop client. */
 public final class ServerApp {
     private static final PresenceTracker PRESENCE = new PresenceTracker();
+    private static volatile TcpServer TCP_SERVER;
     private ServerApp() { }
 
     public static void main(String[] args) throws Exception {
@@ -81,6 +82,7 @@ public final class ServerApp {
                 PRESENCE.offline(token);
             }
         });
+        TCP_SERVER = tcpServer;
         PRESENCE.setListener((userId, status) -> {
             try {
                 Set<Long> friends = Set.copyOf(new ChatRepository(databaseConfig, userId)
@@ -120,6 +122,19 @@ public final class ServerApp {
                 Map<String, Object> snapshot = repository.snapshot();
                 snapshot.put("onlineFriendIds", repository.onlineFriendIds(PRESENCE.onlineUserIds()));
                 respond(exchange, 200, snapshot);
+                return;
+            }
+            if ("GET".equals(method) && "/api/messages/history".equals(path)) {
+                long userId = authenticatedUser(exchange, accounts);
+                if (userId < 0) return;
+                long conversationId = queryNumber(exchange, "conversationId", true);
+                Long beforeId = queryNumber(exchange, "beforeId", false);
+                Long requestedLimit = queryNumber(exchange, "limit", false);
+                if (requestedLimit != null && (requestedLimit < 1 || requestedLimit > 100))
+                    throw new IllegalArgumentException("History limit must be between 1 and 100");
+                int limit = requestedLimit == null ? 30 : requestedLimit.intValue();
+                respond(exchange, 200, new ChatRepository(databaseConfig, userId)
+                        .messageHistory(conversationId, beforeId, limit));
                 return;
             }
             if ("GET".equals(method) && "/api/presence".equals(path)) {
@@ -277,9 +292,13 @@ public final class ServerApp {
                             optionalText(body, "gender"));
                     respond(exchange, 200, Map.of("ok", true));
                 }
-                case "/api/messages" -> respond(exchange, 200, Map.of("id",
-                        repository.sendMessage(number(body, "conversationId"),
-                                optionalNumber(body, "replyToId"), string(body, "content"))));
+                case "/api/messages" -> {
+                    long conversationId = number(body, "conversationId");
+                    ChatRepository.MessageDelivery delivery = repository.sendMessage(conversationId,
+                            optionalNumber(body, "replyToId"), string(body, "content"));
+                    respond(exchange, 200, Map.of("id", delivery.message().get("id")));
+                    TCP_SERVER.publishMessage(delivery.message(), delivery.recipients());
+                }
                 case "/api/friend-requests" -> {
                     repository.requestFriend(number(body, "addresseeId"));
                     respond(exchange, 200, Map.of("ok", true));
@@ -348,6 +367,23 @@ public final class ServerApp {
     private static String bearerToken(HttpExchange exchange) {
         String header = exchange.getRequestHeaders().getFirst("Authorization");
         return header != null && header.startsWith("Bearer ") ? header.substring(7) : null;
+    }
+
+    private static Long queryNumber(HttpExchange exchange, String key, boolean required) {
+        String query = exchange.getRequestURI().getQuery();
+        if (query != null) for (String parameter : query.split("&")) {
+            String[] pair = parameter.split("=", 2);
+            if (pair[0].equals(key)) {
+                if (pair.length != 2) break;
+                try {
+                    return Long.parseLong(pair[1]);
+                } catch (NumberFormatException error) {
+                    throw new IllegalArgumentException("Invalid query number: " + key);
+                }
+            }
+        }
+        if (required) throw new IllegalArgumentException("Missing query number: " + key);
+        return null;
     }
 
     private static long number(Map<String, Object> body, String key) {
