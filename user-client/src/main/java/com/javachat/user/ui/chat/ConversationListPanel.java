@@ -76,6 +76,7 @@ public final class ConversationListPanel extends JPanel {
     private final JButton actionsButton = new RoundedActionButton();
     private final JLabel empty = new JLabel("Chưa có hội thoại", SwingConstants.CENTER);
     private final JPanel center = new JPanel(new BorderLayout());
+    private final JLabel pendingGroup = new JLabel();
     private boolean unreadOnly;
     private Consumer<ConversationSummary> selectionListener = ignored -> { };
     private Runnable findPeopleListener = () -> { };
@@ -156,6 +157,8 @@ public final class ConversationListPanel extends JPanel {
         recent.setForeground(MUTED);
         recent.setAlignmentX(LEFT_ALIGNMENT);
         top.add(recent);
+        pendingGroup.setVisible(false);
+        top.add(pendingGroup);
         top.add(Box.createVerticalStrut(5));
         JMenuItem toggleUnread = new JMenuItem("Chỉ chưa đọc");
         toggleUnread.addActionListener(event -> { unreadOnly = !unreadOnly; refresh(); });
@@ -221,6 +224,11 @@ public final class ConversationListPanel extends JPanel {
     }
 
     /** Call on the Swing event dispatch thread after receiving a list response. */
+    public void setPendingGroup(String name) {
+        pendingGroup.setText(name == null ? "" : "Đang tạo nhóm… " + name);
+        pendingGroup.setVisible(name != null);
+    }
+
     public void setConversations(List<ConversationSummary> conversations) {
         long selectedId = list.getSelectedValue() == null ? -1 : list.getSelectedValue().conversation().id();
         all.clear();

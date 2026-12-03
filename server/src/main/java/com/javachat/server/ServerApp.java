@@ -282,19 +282,12 @@ public final class ServerApp {
                 }
                 case "/api/messages" -> {
                     long conversationId = number(body, "conversationId");
-                    long id = repository.sendMessage(conversationId,
-                            optionalNumber(body, "replyToId"), string(body, "content"));
-                    TcpServer events = eventServer;
-                    if (events != null) {
-                        try {
-                            events.publish(MessageType.MESSAGE_CREATED_EVENT,
-                                    Map.of("messageId", id, "conversationId", conversationId),
-                                    repository.conversationMemberIds(conversationId));
-                        } catch (SQLException error) {
-                            System.err.println("Message broadcast failed SQLSTATE " + error.getSQLState());
-                        }
-                    }
-                    respond(exchange, 200, Map.of("id", id));
+                    var sent = repository.sendMessage(conversationId,
+                            optionalNumber(body, "replyToId"), string(body, "content"), optionalRequestId(body));
+                    var payload = Map.of("id", sent.message().get("id"), "message", sent.message());
+                    if (eventServer != null) eventServer.publish(MessageType.MESSAGE_CREATED_EVENT,
+                            payload, sent.recipients());
+                    respond(exchange, 200, payload);
                 }
                 case "/api/friend-requests" -> {
                     repository.requestFriend(number(body, "addresseeId"));
@@ -305,10 +298,17 @@ public final class ServerApp {
                             Boolean.TRUE.equals(body.get("accept")));
                     respond(exchange, 200, Map.of("ok", true));
                 }
-                case "/api/groups" -> respond(exchange, 200, Map.of("id",
-                        repository.createGroup(string(body, "name"), string(body, "description"),
-                                Json.array(body.get("memberIds")).stream()
-                                        .map(value -> ((Number) value).longValue()).toList())));
+                case "/api/groups" -> {
+                    var members = Json.array(body.get("memberIds")).stream()
+                            .map(value -> ((Number) value).longValue()).toList();
+                    var group = repository.createGroup(string(body, "name"), string(body, "description"),
+                            members, optionalRequestId(body));
+                    var recipients = new java.util.HashSet<>(members);
+                    recipients.remove(userId);
+                    if (eventServer != null && group.created()) eventServer.publish(MessageType.GROUP_CREATED_EVENT,
+                            Map.of("conversationId", group.id()), recipients);
+                    respond(exchange, 200, Map.of("id", group.id()));
+                }
                 case "/api/groups/update" -> {
                     repository.updateGroup(number(body, "conversationId"),
                             string(body, "name"), string(body, "description"));
@@ -374,6 +374,11 @@ public final class ServerApp {
         Object value = body.get(key);
         if (!(value instanceof Number number)) throw new IllegalArgumentException("Missing number: " + key);
         return number.longValue();
+    }
+
+    private static java.util.UUID optionalRequestId(Map<String, Object> body) {
+        String value = optionalText(body, "clientRequestId");
+        return value == null ? null : java.util.UUID.fromString(value);
     }
 
     private static Long optionalNumber(Map<String, Object> body, String key) {

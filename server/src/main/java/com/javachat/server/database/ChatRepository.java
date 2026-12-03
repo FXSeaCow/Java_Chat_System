@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /** Database operations for one local development account. */
 public final class ChatRepository {
@@ -131,25 +132,43 @@ public final class ChatRepository {
         }
     }
 
-    public long sendMessage(long conversationId, Long replyToId, String content) throws SQLException {
+    public record SentMessage(Map<String, Object> message, Set<Long> recipients) { }
+
+    public SentMessage sendMessage(long conversationId, Long replyToId, String content, UUID requestId) throws SQLException {
         if (content == null || content.isBlank() || content.length() > 10000)
             throw new IllegalArgumentException("Message must contain 1 to 10000 characters");
         try (Connection connection = config.openConnection()) {
             connection.setAutoCommit(false);
             try {
                 requireMember(connection, conversationId);
+                if (requestId != null) {
+                    lockRequest(connection, requestId);
+                    var existing = rows(connection, """
+                            SELECT id, conversation_id, sender_id, reply_to_id, content, created_at
+                            FROM public.messages WHERE sender_id = ? AND client_request_id = ?
+                            """, currentUserId, requestId);
+                    if (!existing.isEmpty()) {
+                        var message = existing.getFirst();
+                        if (((Number) message.get("conversation_id")).longValue() != conversationId)
+                            throw new IllegalArgumentException("Request ID belongs to another conversation");
+                        connection.commit();
+                        return new SentMessage(message, Set.of());
+                    }
+                }
                 if (replyToId != null && rows(connection,
                         "SELECT id FROM public.messages WHERE id = ? AND conversation_id = ?",
                         replyToId, conversationId).isEmpty())
                     throw new IllegalArgumentException("Reply target is outside this conversation");
-                long id = insertId(connection, """
-                        INSERT INTO public.messages (conversation_id, sender_id, reply_to_id, content)
-                        VALUES (?, ?, ?, ?) RETURNING id
-                        """, conversationId, currentUserId, replyToId, content.strip());
+                Map<String, Object> message = rows(connection, """
+                        INSERT INTO public.messages (conversation_id, sender_id, reply_to_id, content, client_request_id)
+                        VALUES (?, ?, ?, ?, ?)
+                        RETURNING id, conversation_id, sender_id, reply_to_id, content, created_at
+                        """, conversationId, currentUserId, replyToId, content.strip(), requestId).getFirst();
                 execute(connection, "UPDATE public.conversations SET updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?",
                         conversationId);
+                Set<Long> recipients = conversationMemberIds(connection, conversationId);
                 connection.commit();
-                return id;
+                return new SentMessage(message, recipients);
             } catch (SQLException | RuntimeException error) {
                 connection.rollback();
                 throw error;
@@ -211,7 +230,9 @@ public final class ChatRepository {
         }
     }
 
-    public long createGroup(String name, String description, List<Long> memberIds) throws SQLException {
+    public record CreatedGroup(long id, boolean created) { }
+
+    public CreatedGroup createGroup(String name, String description, List<Long> memberIds, UUID requestId) throws SQLException {
         if (name == null || name.isBlank() || name.length() > 100)
             throw new IllegalArgumentException("Group name must contain 1 to 100 characters");
         if (memberIds == null || memberIds.stream().distinct().noneMatch(id -> id != currentUserId))
@@ -219,10 +240,20 @@ public final class ChatRepository {
         try (Connection connection = config.openConnection()) {
             connection.setAutoCommit(false);
             try {
+                if (requestId != null) {
+                    lockRequest(connection, requestId);
+                    var existing = rows(connection, """
+                            SELECT id FROM public.conversations WHERE created_by = ? AND client_request_id = ?
+                            """, currentUserId, requestId);
+                    if (!existing.isEmpty()) {
+                        connection.commit();
+                        return new CreatedGroup(((Number) existing.getFirst().get("id")).longValue(), false);
+                    }
+                }
                 long id = insertId(connection, """
-                        INSERT INTO public.conversations (type, created_by)
-                        VALUES ('GROUP', ?) RETURNING id
-                        """, currentUserId);
+                        INSERT INTO public.conversations (type, created_by, client_request_id)
+                        VALUES ('GROUP', ?, ?) RETURNING id
+                        """, currentUserId, requestId);
                 execute(connection, """
                         INSERT INTO public.group_details (conversation_id, owner_id, name, description)
                         VALUES (?, ?, ?, ?)
@@ -242,12 +273,17 @@ public final class ChatRepository {
                             """, id, memberId);
                 }
                 connection.commit();
-                return id;
+                return new CreatedGroup(id, true);
             } catch (SQLException | RuntimeException error) {
                 connection.rollback();
                 throw error;
             }
         }
+    }
+
+    private void lockRequest(Connection connection, UUID requestId) throws SQLException {
+        rows(connection, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                currentUserId + ":" + requestId);
     }
 
     public void updateGroup(long conversationId, String name, String description) throws SQLException {
@@ -348,16 +384,13 @@ public final class ChatRepository {
             throw new IllegalArgumentException("Group admin permission required");
     }
 
-    public Set<Long> conversationMemberIds(long conversationId) throws SQLException {
-        try (Connection connection = config.openConnection()) {
-            requireMember(connection, conversationId);
+    private static Set<Long> conversationMemberIds(Connection connection, long conversationId) throws SQLException {
             Set<Long> result = new java.util.LinkedHashSet<>();
             for (Map<String, Object> row : rows(connection, """
                     SELECT user_id FROM public.conversation_members
                     WHERE conversation_id = ? AND left_at IS NULL
                     """, conversationId)) result.add(((Number) row.get("user_id")).longValue());
             return Set.copyOf(result);
-        }
     }
 
     private static long insertId(Connection connection, String sql, Object... parameters) throws SQLException {
