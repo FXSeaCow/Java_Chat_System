@@ -22,16 +22,21 @@ public final class PresenceSocketClient implements AutoCloseable {
     private final int port;
     private final String token;
     private final Consumer<PresenceChangedEvent> onEvent;
+    private final Consumer<Map<String, Object>> onMessage;
+    private final Consumer<Long> onGroupCreated;
     private final Thread worker;
     private volatile boolean running = true;
     private volatile Socket socket;
 
     public PresenceSocketClient(String host, int port, String token,
-                                Consumer<PresenceChangedEvent> onEvent) {
+                                Consumer<PresenceChangedEvent> onEvent,
+                                Consumer<Map<String, Object>> onMessage, Consumer<Long> onGroupCreated) {
         this.host = host;
         this.port = port;
         this.token = token;
         this.onEvent = onEvent;
+        this.onMessage = onMessage;
+        this.onGroupCreated = onGroupCreated;
         worker = Thread.ofVirtual().name("chat-presence-events").start(this::run);
     }
 
@@ -56,6 +61,11 @@ public final class PresenceSocketClient implements AutoCloseable {
                                     ((Number) payload.get("userId")).longValue(),
                                     PresenceStatus.valueOf((String) payload.get("status")),
                                     Instant.parse((String) payload.get("changedAt"))));
+                        } else if ("MESSAGE_CREATED_EVENT".equals(message.get("type"))) {
+                            onMessage.accept(Json.object(message.get("payload")));
+                        } else if ("GROUP_CREATED_EVENT".equals(message.get("type"))) {
+                            Map<String, Object> payload = Json.object(message.get("payload"));
+                            onGroupCreated.accept(((Number) payload.get("conversationId")).longValue());
                         }
                     } catch (SocketTimeoutException idle) {
                         send(output, "SYSTEM_PING", null);

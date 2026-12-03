@@ -330,4 +330,12 @@ ALTER TABLE public.message_reads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ai_requests ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.messages ADD COLUMN client_request_id UUID;
+ALTER TABLE public.conversations ADD COLUMN client_request_id UUID;
+
+CREATE UNIQUE INDEX uq_messages_client_request
+    ON public.messages (sender_id, client_request_id) WHERE client_request_id IS NOT NULL;
+CREATE UNIQUE INDEX uq_conversations_client_request
+    ON public.conversations (created_by, client_request_id) WHERE client_request_id IS NOT NULL;
+
 COMMIT;

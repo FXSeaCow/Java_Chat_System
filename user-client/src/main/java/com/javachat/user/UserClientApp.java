@@ -161,6 +161,8 @@ public final class UserClientApp {
 
     private static void bind(MainFrame frame, MockChatStore initial, LiveApiClient api) {
         AtomicReference<MockChatStore> current = new AtomicReference<>(initial);
+        var groupRequestIds = new java.util.concurrent.ConcurrentHashMap<
+                com.javachat.shared.dto.GroupDtos.GroupCreateRequest, java.util.UUID>();
         frame.setCurrentUserId(initial.currentUserId());
         frame.setGroupSelectedListener(id ->
                 frame.setGroupMembers(current.get().groupMembers(id)));
@@ -193,26 +195,41 @@ public final class UserClientApp {
             if (api == null) {
                 frame.appendMessage(current.get().send(request));
                 frame.setConversations(current.get().conversationSummaries());
-            } else runRemote(frame, api, current, () -> {
+            } else {
+                frame.updatePendingMessage(request, false, false);
+                CompletableFuture.supplyAsync(() -> {
                 Map<String, Object> body = new LinkedHashMap<>();
                 body.put("conversationId", request.conversationId());
                 body.put("replyToId", request.replyToId());
                 body.put("content", request.content());
-                api.post("/api/messages", body);
-                return request.conversationId();
-            });
+                body.put("clientRequestId", request.clientMessageId().toString());
+                try { return api.post("/api/messages", body); }
+                catch (java.io.IOException error) { throw new CompletionException(error); }
+            }).whenComplete((payload, error) -> SwingUtilities.invokeLater(() -> {
+                if (!frame.isDisplayable()) return;
+                frame.updatePendingMessage(request, error != null, error == null);
+                if (error == null) applyMessage(frame, current.get(), payload);
+                }));
+            }
         });
         frame.setCreateGroupListener(request -> {
             if (api == null) {
                 var created = current.get().createGroup(request);
                 refresh(frame, current.get());
                 frame.openConversation(created);
-            } else runRemote(frame, api, current, () -> {
-                var result = api.post("/api/groups", Map.of(
+            } else {
+                frame.setGroupCreatePending(request.name());
+                var requestId = groupRequestIds.computeIfAbsent(request, ignored -> java.util.UUID.randomUUID());
+                runRemote(frame, api, current, () -> {
+                    var result = api.post("/api/groups", Map.of(
                         "name", request.name(), "description", request.description(),
-                        "memberIds", request.initialMemberIds()));
-                return ((Number) result.get("id")).longValue();
-            });
+                        "memberIds", request.initialMemberIds(), "clientRequestId", requestId.toString()));
+                    return ((Number) result.get("id")).longValue();
+                }, success -> {
+                    frame.setGroupCreatePending(null);
+                    if (success) groupRequestIds.remove(request, requestId);
+                });
+            }
         });
         frame.setUpdateGroupListener(request -> {
             if (api == null) {
@@ -231,6 +248,16 @@ public final class UserClientApp {
                 frame.setGroupMembers(current.get().groupMembers(request.conversationId()));
             } else runRemote(frame, api, current, () -> {
                 api.post("/api/groups/remove-member", Map.of(
+                        "conversationId", request.conversationId(), "userId", request.userId()));
+                return null;
+            });
+        });
+        frame.setAddGroupMemberListener(request -> {
+            if (api == null) {
+                current.get().addGroupMember(request.conversationId(), request.userId());
+                frame.setGroupMembers(current.get().groupMembers(request.conversationId()));
+            } else runRemote(frame, api, current, () -> {
+                api.post("/api/groups/add-member", Map.of(
                         "conversationId", request.conversationId(), "userId", request.userId()));
                 return null;
             });
@@ -292,10 +319,12 @@ public final class UserClientApp {
         } else {
             frame.setAiSuggestionListener(request -> frame.setAiSuggestionError(request.conversationId(),
                     "Gợi ý AI chưa được kết nối với server."));
-            PresenceSocketClient events = api.listenForPresence(update ->
+            PresenceSocketClient events = api.listenForEvents(update ->
                     SwingUtilities.invokeLater(() -> {
                         if (frame.isDisplayable()) frame.applyPresence(update);
-                    }));
+                    }), payload -> SwingUtilities.invokeLater(() -> {
+                        if (frame.isDisplayable()) applyMessage(frame, current.get(), payload);
+                    }), conversationId -> reloadRealtime(frame, api, current, conversationId));
             Timer presenceTimer = new Timer(15_000, event -> CompletableFuture.supplyAsync(() -> {
                 try {
                     return api.onlineFriendIds();
@@ -333,17 +362,38 @@ public final class UserClientApp {
 
     private static void runRemote(MainFrame frame, LiveApiClient api,
                                   AtomicReference<MockChatStore> current, RemoteAction action) {
+        runRemote(frame, api, current, action, success -> { });
+    }
+
+    private static void runRemote(MainFrame frame, LiveApiClient api,
+                                  AtomicReference<MockChatStore> current, RemoteAction action,
+                                  java.util.function.Consumer<Boolean> finished) {
         CompletableFuture.supplyAsync(() -> {
+            Long conversationId;
             try {
-                Long conversationId = action.run();
-                return new RemoteResult(conversationId, MockChatStore.fromSnapshot(api.snapshot()));
+                conversationId = action.run();
             } catch (Exception error) {
-                throw new RuntimeException(error);
+                throw new CompletionException(error);
+            }
+            try {
+                return new RemoteResult(conversationId, MockChatStore.fromSnapshot(api.snapshot()), null);
+            } catch (Exception error) {
+                return new RemoteResult(conversationId, null, error);
             }
         }).whenComplete((result, error) -> SwingUtilities.invokeLater(() -> {
             if (!frame.isDisplayable()) return;
+            finished.accept(error == null && result.refreshError() == null);
             if (error != null) {
-                showError(frame, "Không lưu được thay đổi lên Supabase.", error);
+                if (error.getCause() instanceof java.net.http.HttpTimeoutException) {
+                    showError(frame, "Server chưa xác nhận kết quả. Hãy kiểm tra dữ liệu trước khi thử lại.", error);
+                } else {
+                    showError(frame, "Không lưu được thay đổi lên Supabase.", error);
+                }
+                return;
+            }
+            if (result.refreshError() != null) {
+                showError(frame, "Đã lưu thay đổi nhưng chưa tải lại được giao diện. Đừng thực hiện lại thao tác này.",
+                        result.refreshError());
                 return;
             }
             current.set(result.store());
@@ -353,6 +403,26 @@ public final class UserClientApp {
                         .filter(item -> item.conversation().id() == result.conversationId())
                         .findFirst().ifPresent(frame::openConversation);
             }
+        }));
+    }
+
+    private static void applyMessage(MainFrame frame, MockChatStore store, Map<String, Object> payload) {
+        var message = store.receiveMessage(com.javachat.shared.json.Json.object(payload.get("message")));
+        if (message == null) return;
+        frame.setConversations(store.conversationSummaries());
+        frame.appendMessage(message);
+    }
+
+    private static void reloadRealtime(MainFrame frame, LiveApiClient api,
+                                       AtomicReference<MockChatStore> current, long conversationId) {
+        CompletableFuture.supplyAsync(() -> {
+            try { return MockChatStore.fromSnapshot(api.snapshot()); }
+            catch (Exception error) { return null; }
+        }).thenAccept(store -> SwingUtilities.invokeLater(() -> {
+            if (!frame.isDisplayable() || store == null) return;
+            current.set(store);
+            refresh(frame, store);
+            frame.setMessages(conversationId, store.messages(conversationId));
         }));
     }
 
@@ -368,5 +438,5 @@ public final class UserClientApp {
         Long run() throws Exception;
     }
 
-    private record RemoteResult(Long conversationId, MockChatStore store) { }
+    private record RemoteResult(Long conversationId, MockChatStore store, Exception refreshError) { }
 }

@@ -691,6 +691,10 @@ public final class MainFrame extends JFrame {
         chat.setSendListener(listener);
     }
 
+    public void updatePendingMessage(MessageSendRequest request, boolean failed, boolean confirmed) {
+        chat.updatePendingMessage(request, failed, confirmed);
+    }
+
     /** Supply the AI request handler; send the result back on the Swing event dispatch thread. */
     public void setAiSuggestionListener(Consumer<AiDtos.ChatRequest> listener) {
         chat.setAiSuggestionListener(listener);
@@ -715,10 +719,15 @@ public final class MainFrame extends JFrame {
     public void setGroups(List<GroupDetails> groups) { groupManagement.setGroups(groups); }
     public void setGroupMembers(List<ConversationMember> members) { groupManagement.setMembers(members); }
     public void setCreateGroupListener(Consumer<GroupCreateRequest> listener) { groupCreate.setCreateListener(listener); }
+    public void setGroupCreatePending(String name) {
+        groupCreate.setPending(name != null);
+        conversations.setPendingGroup(name);
+    }
     public void setGroupSelectedListener(Consumer<Long> listener) { groupManagement.setGroupSelectedListener(listener); }
     public void setUpdateGroupListener(Consumer<GroupUpdateRequest> listener) { groupManagement.setUpdateListener(listener); }
     public void setRemoveGroupMemberListener(Consumer<MemberRemoveRequest> listener) { groupManagement.setRemoveListener(listener); }
     public void setMemberRoleListener(Consumer<MemberRoleUpdateRequest> listener) { groupManagement.setRoleListener(listener); }
+    public void setAddGroupMemberListener(Consumer<com.javachat.shared.dto.GroupDtos.MemberAddRequest> listener) { groupManagement.setAddListener(listener); }
 
     private void showPeopleSearch() {
         showDetail(peopleSearch);

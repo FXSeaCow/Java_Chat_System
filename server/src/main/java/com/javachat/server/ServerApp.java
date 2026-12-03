@@ -6,6 +6,7 @@ import com.javachat.server.database.AdminRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.net.TcpServer;
 import com.javachat.shared.json.Json;
+import com.javachat.shared.protocol.MessageType;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 /** Loopback-only authenticated API for the desktop client. */
 public final class ServerApp {
     private static final PresenceTracker PRESENCE = new PresenceTracker();
+    private static volatile TcpServer eventServer;
     private ServerApp() { }
 
     public static void main(String[] args) throws Exception {
@@ -81,6 +83,7 @@ public final class ServerApp {
                 PRESENCE.offline(token);
             }
         });
+        eventServer = tcpServer;
         PRESENCE.setListener((userId, status) -> {
             try {
                 Set<Long> friends = Set.copyOf(new ChatRepository(databaseConfig, userId)
@@ -277,9 +280,15 @@ public final class ServerApp {
                             optionalText(body, "gender"));
                     respond(exchange, 200, Map.of("ok", true));
                 }
-                case "/api/messages" -> respond(exchange, 200, Map.of("id",
-                        repository.sendMessage(number(body, "conversationId"),
-                                optionalNumber(body, "replyToId"), string(body, "content"))));
+                case "/api/messages" -> {
+                    long conversationId = number(body, "conversationId");
+                    var sent = repository.sendMessage(conversationId,
+                            optionalNumber(body, "replyToId"), string(body, "content"), optionalRequestId(body));
+                    var payload = Map.of("id", sent.message().get("id"), "message", sent.message());
+                    if (eventServer != null) eventServer.publish(MessageType.MESSAGE_CREATED_EVENT,
+                            payload, sent.recipients());
+                    respond(exchange, 200, payload);
+                }
                 case "/api/friend-requests" -> {
                     repository.requestFriend(number(body, "addresseeId"));
                     respond(exchange, 200, Map.of("ok", true));
@@ -289,10 +298,17 @@ public final class ServerApp {
                             Boolean.TRUE.equals(body.get("accept")));
                     respond(exchange, 200, Map.of("ok", true));
                 }
-                case "/api/groups" -> respond(exchange, 200, Map.of("id",
-                        repository.createGroup(string(body, "name"), string(body, "description"),
-                                Json.array(body.get("memberIds")).stream()
-                                        .map(value -> ((Number) value).longValue()).toList())));
+                case "/api/groups" -> {
+                    var members = Json.array(body.get("memberIds")).stream()
+                            .map(value -> ((Number) value).longValue()).toList();
+                    var group = repository.createGroup(string(body, "name"), string(body, "description"),
+                            members, optionalRequestId(body));
+                    var recipients = new java.util.HashSet<>(members);
+                    recipients.remove(userId);
+                    if (eventServer != null && group.created()) eventServer.publish(MessageType.GROUP_CREATED_EVENT,
+                            Map.of("conversationId", group.id()), recipients);
+                    respond(exchange, 200, Map.of("id", group.id()));
+                }
                 case "/api/groups/update" -> {
                     repository.updateGroup(number(body, "conversationId"),
                             string(body, "name"), string(body, "description"));
@@ -300,6 +316,10 @@ public final class ServerApp {
                 }
                 case "/api/groups/remove-member" -> {
                     repository.removeGroupMember(number(body, "conversationId"), number(body, "userId"));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/groups/add-member" -> {
+                    repository.addGroupMember(number(body, "conversationId"), number(body, "userId"));
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/groups/role" -> {
@@ -354,6 +374,11 @@ public final class ServerApp {
         Object value = body.get(key);
         if (!(value instanceof Number number)) throw new IllegalArgumentException("Missing number: " + key);
         return number.longValue();
+    }
+
+    private static java.util.UUID optionalRequestId(Map<String, Object> body) {
+        String value = optionalText(body, "clientRequestId");
+        return value == null ? null : java.util.UUID.fromString(value);
     }
 
     private static Long optionalNumber(Map<String, Object> body, String key) {

@@ -50,10 +50,12 @@ public final class LiveApiClient {
                 .stream().map(value -> ((Number) value).longValue()).toList();
     }
 
-    public PresenceSocketClient listenForPresence(Consumer<PresenceChangedEvent> onEvent) {
+    public PresenceSocketClient listenForEvents(Consumer<PresenceChangedEvent> onPresence,
+                                                Consumer<Map<String, Object>> onMessage,
+                                                Consumer<Long> onGroupCreated) {
         if (token == null) throw new IllegalStateException("Login is required");
         int port = Integer.parseInt(System.getenv().getOrDefault("JAVA_CHAT_TCP_PORT", "9090"));
-        return new PresenceSocketClient(base.getHost(), port, token, onEvent);
+        return new PresenceSocketClient(base.getHost(), port, token, onPresence, onMessage, onGroupCreated);
     }
 
     public Map<String, Object> post(String path, Map<String, Object> body) throws IOException {
