@@ -329,6 +329,15 @@ public final class MockChatStore {
                 member.joinedAt(), null, member.lastReadAt()));
     }
 
+    public void addGroupMember(long conversationId, long userId) {
+        if (activeMember(conversationId, userId) != null || !users.containsKey(userId)) return;
+        ConversationMember previous = members.stream().filter(member -> member.conversationId() == conversationId
+                && member.userId() == userId).findFirst().orElse(null);
+        if (previous != null) members.remove(previous);
+        members.add(new ConversationMember(conversationId, userId, MemberRole.MEMBER,
+                Instant.now(), null, null));
+    }
+
     private ConversationSummary summary(Conversation conversation) {
         String title;
         String avatarUrl = null;

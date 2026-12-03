@@ -6,6 +6,7 @@ import com.javachat.server.database.AdminRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.net.TcpServer;
 import com.javachat.shared.json.Json;
+import com.javachat.shared.protocol.MessageType;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 /** Loopback-only authenticated API for the desktop client. */
 public final class ServerApp {
     private static final PresenceTracker PRESENCE = new PresenceTracker();
+    private static volatile TcpServer eventServer;
     private ServerApp() { }
 
     public static void main(String[] args) throws Exception {
@@ -81,6 +83,7 @@ public final class ServerApp {
                 PRESENCE.offline(token);
             }
         });
+        eventServer = tcpServer;
         PRESENCE.setListener((userId, status) -> {
             try {
                 Set<Long> friends = Set.copyOf(new ChatRepository(databaseConfig, userId)
@@ -277,9 +280,22 @@ public final class ServerApp {
                             optionalText(body, "gender"));
                     respond(exchange, 200, Map.of("ok", true));
                 }
-                case "/api/messages" -> respond(exchange, 200, Map.of("id",
-                        repository.sendMessage(number(body, "conversationId"),
-                                optionalNumber(body, "replyToId"), string(body, "content"))));
+                case "/api/messages" -> {
+                    long conversationId = number(body, "conversationId");
+                    long id = repository.sendMessage(conversationId,
+                            optionalNumber(body, "replyToId"), string(body, "content"));
+                    TcpServer events = eventServer;
+                    if (events != null) {
+                        try {
+                            events.publish(MessageType.MESSAGE_CREATED_EVENT,
+                                    Map.of("messageId", id, "conversationId", conversationId),
+                                    repository.conversationMemberIds(conversationId));
+                        } catch (SQLException error) {
+                            System.err.println("Message broadcast failed SQLSTATE " + error.getSQLState());
+                        }
+                    }
+                    respond(exchange, 200, Map.of("id", id));
+                }
                 case "/api/friend-requests" -> {
                     repository.requestFriend(number(body, "addresseeId"));
                     respond(exchange, 200, Map.of("ok", true));
@@ -300,6 +316,10 @@ public final class ServerApp {
                 }
                 case "/api/groups/remove-member" -> {
                     repository.removeGroupMember(number(body, "conversationId"), number(body, "userId"));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/groups/add-member" -> {
+                    repository.addGroupMember(number(body, "conversationId"), number(body, "userId"));
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/groups/role" -> {

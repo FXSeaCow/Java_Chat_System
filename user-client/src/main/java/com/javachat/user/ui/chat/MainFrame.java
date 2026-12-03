@@ -719,6 +719,7 @@ public final class MainFrame extends JFrame {
     public void setUpdateGroupListener(Consumer<GroupUpdateRequest> listener) { groupManagement.setUpdateListener(listener); }
     public void setRemoveGroupMemberListener(Consumer<MemberRemoveRequest> listener) { groupManagement.setRemoveListener(listener); }
     public void setMemberRoleListener(Consumer<MemberRoleUpdateRequest> listener) { groupManagement.setRoleListener(listener); }
+    public void setAddGroupMemberListener(Consumer<com.javachat.shared.dto.GroupDtos.MemberAddRequest> listener) { groupManagement.setAddListener(listener); }
 
     private void showPeopleSearch() {
         showDetail(peopleSearch);

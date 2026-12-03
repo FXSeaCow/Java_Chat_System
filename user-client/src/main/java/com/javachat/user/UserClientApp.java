@@ -235,6 +235,16 @@ public final class UserClientApp {
                 return null;
             });
         });
+        frame.setAddGroupMemberListener(request -> {
+            if (api == null) {
+                current.get().addGroupMember(request.conversationId(), request.userId());
+                frame.setGroupMembers(current.get().groupMembers(request.conversationId()));
+            } else runRemote(frame, api, current, () -> {
+                api.post("/api/groups/add-member", Map.of(
+                        "conversationId", request.conversationId(), "userId", request.userId()));
+                return null;
+            });
+        });
         frame.setMemberRoleListener(request -> {
             if (api == null) {
                 current.get().changeGroupRole(request.conversationId(), request.userId(), request.role());
@@ -292,10 +302,10 @@ public final class UserClientApp {
         } else {
             frame.setAiSuggestionListener(request -> frame.setAiSuggestionError(request.conversationId(),
                     "Gợi ý AI chưa được kết nối với server."));
-            PresenceSocketClient events = api.listenForPresence(update ->
+            PresenceSocketClient events = api.listenForEvents(update ->
                     SwingUtilities.invokeLater(() -> {
                         if (frame.isDisplayable()) frame.applyPresence(update);
-                    }));
+                    }), conversationId -> reloadRealtime(frame, api, current, conversationId));
             Timer presenceTimer = new Timer(15_000, event -> CompletableFuture.supplyAsync(() -> {
                 try {
                     return api.onlineFriendIds();
@@ -353,6 +363,19 @@ public final class UserClientApp {
                         .filter(item -> item.conversation().id() == result.conversationId())
                         .findFirst().ifPresent(frame::openConversation);
             }
+        }));
+    }
+
+    private static void reloadRealtime(MainFrame frame, LiveApiClient api,
+                                       AtomicReference<MockChatStore> current, long conversationId) {
+        CompletableFuture.supplyAsync(() -> {
+            try { return MockChatStore.fromSnapshot(api.snapshot()); }
+            catch (Exception error) { return null; }
+        }).thenAccept(store -> SwingUtilities.invokeLater(() -> {
+            if (!frame.isDisplayable() || store == null) return;
+            current.set(store);
+            refresh(frame, store);
+            frame.setMessages(conversationId, store.messages(conversationId));
         }));
     }
 

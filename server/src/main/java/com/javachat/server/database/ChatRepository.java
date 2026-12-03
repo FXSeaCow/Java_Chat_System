@@ -214,7 +214,7 @@ public final class ChatRepository {
     public long createGroup(String name, String description, List<Long> memberIds) throws SQLException {
         if (name == null || name.isBlank() || name.length() > 100)
             throw new IllegalArgumentException("Group name must contain 1 to 100 characters");
-        if (memberIds == null || memberIds.isEmpty())
+        if (memberIds == null || memberIds.stream().distinct().noneMatch(id -> id != currentUserId))
             throw new IllegalArgumentException("Select at least one member");
         try (Connection connection = config.openConnection()) {
             connection.setAutoCommit(false);
@@ -254,17 +254,52 @@ public final class ChatRepository {
         if (name == null || name.isBlank() || name.length() > 100)
             throw new IllegalArgumentException("Group name must contain 1 to 100 characters");
         try (Connection connection = config.openConnection()) {
+            requireGroupAdmin(connection, conversationId);
             int count = execute(connection, """
                     UPDATE public.group_details SET name = ?, description = ?
-                    WHERE conversation_id = ? AND owner_id = ?
-                    """, name.strip(), description, conversationId, currentUserId);
-            if (count == 0) throw new IllegalArgumentException("Group unavailable or not owned by you");
+                    WHERE conversation_id = ?
+                    """, name.strip(), description, conversationId);
+            if (count == 0) throw new IllegalArgumentException("Group unavailable");
+        }
+    }
+
+    public void addGroupMember(long conversationId, long userId) throws SQLException {
+        if (userId == currentUserId) throw new IllegalArgumentException("You are already in this group");
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                requireGroupAdmin(connection, conversationId);
+                if (rows(connection, """
+                        SELECT id FROM public.users WHERE id = ? AND role = 'USER' AND status = 'ACTIVE'
+                        """, userId).isEmpty()) throw new IllegalArgumentException("Group member unavailable");
+                int updated = execute(connection, """
+                        UPDATE public.conversation_members
+                        SET member_role = 'MEMBER', joined_at = CURRENT_TIMESTAMP(3), left_at = NULL,
+                            last_read_at = NULL
+                        WHERE conversation_id = ? AND user_id = ? AND left_at IS NOT NULL
+                        """, conversationId, userId);
+                if (updated == 0) {
+                    if (!rows(connection, """
+                            SELECT user_id FROM public.conversation_members
+                            WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL
+                            """, conversationId, userId).isEmpty())
+                        throw new IllegalArgumentException("User is already a group member");
+                    execute(connection, """
+                            INSERT INTO public.conversation_members (conversation_id, user_id)
+                            VALUES (?, ?)
+                            """, conversationId, userId);
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
         }
     }
 
     public void removeGroupMember(long conversationId, long userId) throws SQLException {
         try (Connection connection = config.openConnection()) {
-            requireOwner(connection, conversationId);
+            requireGroupAdmin(connection, conversationId);
             int count = execute(connection, """
                     UPDATE public.conversation_members SET left_at = CURRENT_TIMESTAMP(3)
                     WHERE conversation_id = ? AND user_id = ? AND member_role <> 'OWNER'
@@ -302,6 +337,27 @@ public final class ChatRepository {
                 WHERE conversation_id = ? AND owner_id = ?
                 """, conversationId, currentUserId).isEmpty())
             throw new IllegalArgumentException("Group unavailable or not owned by you");
+    }
+
+    private void requireGroupAdmin(Connection connection, long conversationId) throws SQLException {
+        if (rows(connection, """
+                SELECT conversation_id FROM public.conversation_members
+                WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL
+                  AND member_role IN ('OWNER', 'ADMIN')
+                """, conversationId, currentUserId).isEmpty())
+            throw new IllegalArgumentException("Group admin permission required");
+    }
+
+    public Set<Long> conversationMemberIds(long conversationId) throws SQLException {
+        try (Connection connection = config.openConnection()) {
+            requireMember(connection, conversationId);
+            Set<Long> result = new java.util.LinkedHashSet<>();
+            for (Map<String, Object> row : rows(connection, """
+                    SELECT user_id FROM public.conversation_members
+                    WHERE conversation_id = ? AND left_at IS NULL
+                    """, conversationId)) result.add(((Number) row.get("user_id")).longValue());
+            return Set.copyOf(result);
+        }
     }
 
     private static long insertId(Connection connection, String sql, Object... parameters) throws SQLException {
