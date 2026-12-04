@@ -1,6 +1,7 @@
 package com.javachat.user;
 
 import com.javachat.shared.dto.AuthDtos.PresenceChangedEvent;
+import com.javachat.shared.dto.ChatDtos.MessageSendRequest;
 import com.javachat.shared.dto.FriendDtos.FriendListResponse;
 import com.javachat.shared.dto.FriendDtos.FriendRequestDecision;
 import com.javachat.shared.json.ProtocolJson;
@@ -150,6 +151,8 @@ public final class UserClientApp {
         AtomicReference<MockChatStore> current = new AtomicReference<>(initial);
         Set<Long> loadingHistory = new HashSet<>();
         Set<Long> failedHistory = new HashSet<>();
+        var groupRequestIds = new java.util.concurrent.ConcurrentHashMap<
+                com.javachat.shared.dto.GroupDtos.GroupCreateRequest, java.util.UUID>();
         frame.setCurrentUserId(initial.currentUserId());
         frame.setGroupSelectedListener(id ->
                 frame.setGroupMembers(current.get().groupMembers(id)));
@@ -201,19 +204,18 @@ public final class UserClientApp {
                 return null;
             });
         });
-        frame.setSendMessageListener(request -> {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("conversationId", request.conversationId());
-            body.put("replyToId", request.replyToId());
-            body.put("content", request.content());
-            sendMessageRemote(frame, api, current, body);
-        });
+        frame.setSendMessageListener(request -> sendMessageRemote(frame, api, current, request));
         frame.setCreateGroupListener(request -> {
+            frame.setGroupCreatePending(request.name());
+            var requestId = groupRequestIds.computeIfAbsent(request, ignored -> java.util.UUID.randomUUID());
             runRemote(frame, api, current, () -> {
                 var result = api.post("/api/groups", Map.of(
                         "name", request.name(), "description", request.description(),
-                        "memberIds", request.initialMemberIds()));
+                        "memberIds", request.initialMemberIds(), "clientRequestId", requestId.toString()));
                 return ((Number) result.get("id")).longValue();
+            }, success -> {
+                frame.setGroupCreatePending(null);
+                if (success) groupRequestIds.remove(request, requestId);
             });
         });
         frame.setUpdateGroupListener(request -> {
@@ -227,6 +229,13 @@ public final class UserClientApp {
         frame.setRemoveGroupMemberListener(request -> {
             runRemote(frame, api, current, () -> {
                 api.post("/api/groups/remove-member", Map.of(
+                        "conversationId", request.conversationId(), "userId", request.userId()));
+                return null;
+            });
+        });
+        frame.setAddGroupMemberListener(request -> {
+            runRemote(frame, api, current, () -> {
+                api.post("/api/groups/add-member", Map.of(
                         "conversationId", request.conversationId(), "userId", request.userId()));
                 return null;
             });
@@ -287,6 +296,7 @@ public final class UserClientApp {
                     });
                 } else if (event.type() == MessageType.FRIEND_REQUEST_RECEIVED_EVENT
                         || event.type() == MessageType.FRIEND_REQUEST_UPDATED_EVENT
+                        || event.type() == MessageType.GROUP_CREATED_EVENT
                         || event.type() == MessageType.GROUP_MEMBER_ADDED_EVENT
                         || event.type() == MessageType.GROUP_MEMBER_REMOVED_EVENT) {
                     CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current));
@@ -351,17 +361,38 @@ public final class UserClientApp {
 
     private static void runRemote(MainFrame frame, LiveApiClient api,
                                   AtomicReference<MockChatStore> current, RemoteAction action) {
+        runRemote(frame, api, current, action, success -> { });
+    }
+
+    private static void runRemote(MainFrame frame, LiveApiClient api,
+                                  AtomicReference<MockChatStore> current, RemoteAction action,
+                                  java.util.function.Consumer<Boolean> finished) {
         CompletableFuture.supplyAsync(() -> {
+            Long conversationId;
             try {
-                Long conversationId = action.run();
-                return new RemoteResult(conversationId, MockChatStore.fromSnapshot(api.snapshot()));
+                conversationId = action.run();
             } catch (Exception error) {
-                throw new RuntimeException(error);
+                throw new CompletionException(error);
+            }
+            try {
+                return new RemoteResult(conversationId, MockChatStore.fromSnapshot(api.snapshot()), null);
+            } catch (Exception error) {
+                return new RemoteResult(conversationId, null, error);
             }
         }).whenComplete((result, error) -> SwingUtilities.invokeLater(() -> {
             if (!frame.isDisplayable()) return;
+            finished.accept(error == null && result.refreshError() == null);
             if (error != null) {
-                showError(frame, "Không lưu được thay đổi lên Supabase.", error);
+                if (error.getCause() instanceof java.net.http.HttpTimeoutException) {
+                    showError(frame, "Server chưa xác nhận kết quả. Hãy kiểm tra dữ liệu trước khi thử lại.", error);
+                } else {
+                    showError(frame, "Không lưu được thay đổi lên Supabase.", error);
+                }
+                return;
+            }
+            if (result.refreshError() != null) {
+                showError(frame, "Đã lưu thay đổi nhưng chưa tải lại được giao diện. Đừng thực hiện lại thao tác này.",
+                        result.refreshError());
                 return;
             }
             current.get().mergeLiveSnapshot(result.store());
@@ -375,24 +406,33 @@ public final class UserClientApp {
     }
 
     private static void sendMessageRemote(MainFrame frame, LiveApiClient api,
-                                          AtomicReference<MockChatStore> current, Map<String, Object> body) {
-        CompletableFuture.runAsync(() -> {
+                                          AtomicReference<MockChatStore> current, MessageSendRequest request) {
+        frame.updatePendingMessage(request, false, false);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("conversationId", request.conversationId());
+        body.put("replyToId", request.replyToId());
+        body.put("content", request.content());
+        body.put("clientRequestId", request.clientMessageId().toString());
+        CompletableFuture.supplyAsync(() -> {
             try {
-                api.post("/api/messages", body);
-            } catch (Exception error) {
+                return api.post("/api/messages", body);
+            } catch (java.io.IOException error) {
                 throw new CompletionException(error);
             }
-            try {
-                syncLiveSnapshot(frame, api, current);
-            } catch (RuntimeException error) {
-                System.err.println("Sent message resync failed: " + error.getMessage());
+        }).whenComplete((payload, error) -> SwingUtilities.invokeLater(() -> {
+            if (!frame.isDisplayable()) return;
+            frame.updatePendingMessage(request, error != null, error == null);
+            if (error != null) return;
+            if (payload.get("message") instanceof Map<?, ?>) {
+                current.get().receiveMessage(com.javachat.shared.json.Json.object(payload.get("message")));
+                refreshLiveMessages(frame, current.get());
             }
-        }).whenComplete((ignored, error) -> {
-            if (error != null) SwingUtilities.invokeLater(() -> {
-                if (frame.isDisplayable())
-                    showError(frame, "Không gửi được tin nhắn lên server.", error);
-            });
-        });
+            CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current))
+                    .exceptionally(failure -> {
+                        System.err.println("Sent message resync failed: " + failure.getMessage());
+                        return null;
+                    });
+        }));
     }
 
     private static void syncLiveSnapshot(MainFrame frame, LiveApiClient api,
@@ -410,8 +450,7 @@ public final class UserClientApp {
     }
 
     private static void refreshLiveMessages(MainFrame frame, MockChatStore store) {
-        var summaries = store.conversationSummaries();
-        frame.setConversations(summaries);
+        frame.setConversations(store.conversationSummaries());
         long conversationId = frame.activeConversationId();
         if (conversationId > 0)
             frame.setMessages(conversationId, store.messages(conversationId));
@@ -429,5 +468,5 @@ public final class UserClientApp {
         Long run() throws Exception;
     }
 
-    private record RemoteResult(Long conversationId, MockChatStore store) { }
+    private record RemoteResult(Long conversationId, MockChatStore store, Exception refreshError) { }
 }

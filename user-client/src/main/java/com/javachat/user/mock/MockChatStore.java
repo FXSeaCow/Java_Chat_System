@@ -360,6 +360,19 @@ public final class MockChatStore {
         nextMessageId = Math.max(nextMessageId, message.id() + 1);
     }
 
+    public ChatMessage receiveMessage(Map<String, Object> row) {
+        long conversationId = number(row, "conversation_id");
+        Conversation conversation = conversations.get(conversationId);
+        if (conversation == null) return null;
+        ChatMessage message = new ChatMessage(number(row, "id"), conversationId,
+                optionalNumber(row, "sender_id"), optionalNumber(row, "reply_to_id"), text(row, "content"),
+                ChatMessageType.TEXT, ChatMessageStatus.SENT, instant(row, "created_at"), null, List.of());
+        if (messages.getOrDefault(conversationId, List.of()).stream()
+                .anyMatch(existing -> existing.id() == message.id())) return null;
+        recordLiveMessage(message);
+        return message;
+    }
+
     public ChatMessage send(MessageSendRequest request) {
         if (activeMember(request.conversationId(), currentUserId) == null) {
             throw new IllegalArgumentException("Not a member of conversation " + request.conversationId());
@@ -423,6 +436,15 @@ public final class MockChatStore {
         members.remove(member);
         members.add(new ConversationMember(conversationId, userId, role,
                 member.joinedAt(), null, member.lastReadAt()));
+    }
+
+    public void addGroupMember(long conversationId, long userId) {
+        if (activeMember(conversationId, userId) != null || !users.containsKey(userId)) return;
+        ConversationMember previous = members.stream().filter(member -> member.conversationId() == conversationId
+                && member.userId() == userId).findFirst().orElse(null);
+        if (previous != null) members.remove(previous);
+        members.add(new ConversationMember(conversationId, userId, MemberRole.MEMBER,
+                Instant.now(), null, null));
     }
 
     private ConversationSummary summary(Conversation conversation) {

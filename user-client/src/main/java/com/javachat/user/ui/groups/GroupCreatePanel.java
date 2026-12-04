@@ -21,6 +21,7 @@ public final class GroupCreatePanel extends JPanel {
     private final JTextArea description = new JTextArea(3, 20);
     private final JPanel memberList = new JPanel();
     private final JLabel validation = new JLabel(" ");
+    private final JButton create = primary("Tạo nhóm");
     private final List<MemberChoice> choices = new ArrayList<>();
     private Consumer<GroupCreateRequest> createListener = ignored -> { };
 
@@ -63,7 +64,6 @@ public final class GroupCreatePanel extends JPanel {
         JPanel footer = new JPanel(new BorderLayout());
         footer.setOpaque(false);
         validation.setForeground(new Color(190, 55, 55));
-        JButton create = primary("Tạo nhóm");
         create.addActionListener(event -> submit());
         footer.add(validation, BorderLayout.CENTER);
         footer.add(create, BorderLayout.EAST);
@@ -89,7 +89,13 @@ public final class GroupCreatePanel extends JPanel {
         choices.forEach(choice -> choice.selected.setSelected(false));
     }
 
+    public void setPending(boolean pending) {
+        create.setEnabled(!pending);
+        create.setText(pending ? "Đang tạo nhóm…" : "Tạo nhóm");
+    }
+
     private void submit() {
+        if (!create.isEnabled()) return;
         String groupName = name.getText().strip();
         List<Long> ids = choices.stream().filter(c -> c.selected.isSelected()).map(c -> c.user.id()).toList();
         if (groupName.isEmpty()) { validation.setText("Vui lòng nhập tên nhóm."); name.requestFocusInWindow(); return; }

@@ -95,6 +95,17 @@ public final class ChatPanel extends JPanel {
     private boolean hasOlderHistory;
     private boolean historyLoading;
     private boolean historyLoadFailed;
+    private final Map<UUID, MessageSendRequest> pendingMessages = new java.util.LinkedHashMap<>();
+    private final java.util.Set<UUID> failedMessages = new java.util.HashSet<>();
+
+    public void updatePendingMessage(MessageSendRequest request, boolean failed, boolean confirmed) {
+        UUID id = request.clientMessageId();
+        if (confirmed) pendingMessages.remove(id);
+        else pendingMessages.put(id, request);
+        if (failed) failedMessages.add(id);
+        else failedMessages.remove(id);
+        if (request.conversationId() == conversationId()) renderMessages();
+    }
     private Consumer<AiDtos.ChatRequest> aiSuggestionListener;
     private boolean aiLoading;
 
@@ -485,7 +496,8 @@ public final class ChatPanel extends JPanel {
             olderRow.add(loadOlder);
             messageList.add(olderRow);
         }
-        if (messages.isEmpty()) {
+        if (messages.isEmpty() && pendingMessages.values().stream()
+                .noneMatch(request -> request.conversationId() == conversationId())) {
             JPanel emptyRow = new JPanel(new java.awt.GridBagLayout());
             emptyRow.setOpaque(false);
             emptyRow.setAlignmentX(LEFT_ALIGNMENT);
@@ -506,6 +518,24 @@ public final class ChatPanel extends JPanel {
                 messageList.add(row);
                 messageList.add(Box.createVerticalStrut(15));
             }
+        }
+        for (MessageSendRequest request : pendingMessages.values()) {
+            if (request.conversationId() != conversationId()) continue;
+            JPanel row = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            row.setOpaque(false);
+            JTextArea content = new JTextArea(request.content(), 0, 24);
+            content.setEditable(false);
+            content.setLineWrap(true);
+            content.setWrapStyleWord(true);
+            row.add(content);
+            if (failedMessages.contains(request.clientMessageId())) {
+                JButton retry = new JButton("Thử gửi lại");
+                retry.addActionListener(event -> sendListener.accept(request));
+                row.add(retry);
+            } else {
+                row.add(new JLabel("Đang gửi…"));
+            }
+            messageList.add(row);
         }
         messageList.revalidate();
         messageList.repaint();

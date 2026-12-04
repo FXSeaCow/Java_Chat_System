@@ -3,6 +3,7 @@ package com.javachat.user.ui.groups;
 import com.javachat.user.ui.chat.ChatTheme;
 
 import com.javachat.shared.dto.GroupDtos.GroupUpdateRequest;
+import com.javachat.shared.dto.GroupDtos.MemberAddRequest;
 import com.javachat.shared.dto.GroupDtos.MemberRemoveRequest;
 import com.javachat.shared.dto.GroupDtos.MemberRoleUpdateRequest;
 import com.javachat.shared.model.ConversationMember;
@@ -27,12 +28,14 @@ public final class GroupManagementPanel extends JPanel {
     private final JTextField name = new JTextField();
     private final JTextArea description = new JTextArea(2, 20);
     private final JPanel memberList = new JPanel();
+    private final JComboBox<User> candidates = new JComboBox<>();
     private final Map<Long, User> users = new HashMap<>();
     private List<ConversationMember> members = List.of();
     private Consumer<Long> groupSelectedListener = ignored -> { };
     private Consumer<GroupUpdateRequest> updateListener = ignored -> { };
     private Consumer<MemberRemoveRequest> removeListener = ignored -> { };
     private Consumer<MemberRoleUpdateRequest> roleListener = ignored -> { };
+    private Consumer<MemberAddRequest> addListener = ignored -> { };
 
     public GroupManagementPanel() {
         super(new BorderLayout());
@@ -72,6 +75,20 @@ public final class GroupManagementPanel extends JPanel {
         save.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13)); save.setFocusPainted(false);
         save.setAlignmentX(LEFT_ALIGNMENT); save.addActionListener(event -> save()); body.add(save);
         body.add(Box.createVerticalStrut(20)); label(body, "Thành viên");
+        JPanel addRow = new JPanel(new BorderLayout(8, 0)); addRow.setOpaque(false);
+        candidates.setRenderer(new DefaultListCellRenderer() {
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
+                JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, selected, focus);
+                if (value instanceof User user) label.setText(user.displayName() == null || user.displayName().isBlank()
+                        ? user.username() : user.displayName());
+                return label;
+            }
+        });
+        JButton addMember = new JButton("Thêm thành viên");
+        addMember.addActionListener(event -> addSelectedMember());
+        addRow.add(candidates, BorderLayout.CENTER); addRow.add(addMember, BorderLayout.EAST);
+        addRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38)); body.add(addRow);
+        body.add(Box.createVerticalStrut(8));
         memberList.setLayout(new BoxLayout(memberList, BoxLayout.Y_AXIS)); memberList.setBackground(ChatTheme.MILK);
         JScrollPane memberScroll = new JScrollPane(memberList); memberScroll.setBorder(BorderFactory.createLineBorder(BORDER));
         memberScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 260)); memberScroll.setPreferredSize(new Dimension(500, 230));
@@ -81,12 +98,13 @@ public final class GroupManagementPanel extends JPanel {
     public void setGroups(List<GroupDetails> values) {
         groups.removeAllItems(); if (values != null) values.forEach(groups::addItem);
     }
-    public void setUsers(List<User> values) { users.clear(); if (values != null) values.forEach(user -> users.put(user.id(), user)); rebuildMembers(); }
+    public void setUsers(List<User> values) { users.clear(); candidates.removeAllItems(); if (values != null) values.forEach(user -> { users.put(user.id(), user); candidates.addItem(user); }); rebuildMembers(); }
     public void setMembers(List<ConversationMember> values) { members = values == null ? List.of() : List.copyOf(values); rebuildMembers(); }
     public void setGroupSelectedListener(Consumer<Long> listener) { groupSelectedListener = safe(listener); }
     public void setUpdateListener(Consumer<GroupUpdateRequest> listener) { updateListener = safe(listener); }
     public void setRemoveListener(Consumer<MemberRemoveRequest> listener) { removeListener = safe(listener); }
     public void setRoleListener(Consumer<MemberRoleUpdateRequest> listener) { roleListener = safe(listener); }
+    public void setAddListener(Consumer<MemberAddRequest> listener) { addListener = safe(listener); }
     private static <T> Consumer<T> safe(Consumer<T> listener) { return listener == null ? ignored -> { } : listener; }
 
     private void selectGroup() {
@@ -101,6 +119,12 @@ public final class GroupManagementPanel extends JPanel {
         updateListener.accept(new GroupUpdateRequest(details.conversationId(), name.getText().strip(),
                 description.getText().strip(), details.avatarUrl()));
     }
+    private void addSelectedMember() {
+        GroupDetails details = (GroupDetails) groups.getSelectedItem();
+        User user = (User) candidates.getSelectedItem();
+        if (details != null && user != null && members.stream().noneMatch(member -> member.userId() == user.id()))
+            addListener.accept(new MemberAddRequest(details.conversationId(), user.id()));
+    }
     private void rebuildMembers() {
         memberList.removeAll();
         for (ConversationMember member : members) {
@@ -113,7 +137,7 @@ public final class GroupManagementPanel extends JPanel {
             JLabel person = new JLabel("<html><b>" + display + "</b><br><font color='#71849D'>ID " + member.userId() + "</font></html>");
             row.add(person, BorderLayout.NORTH);
             JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 7, 0)); actions.setOpaque(false);
-            JComboBox<MemberRole> role = new JComboBox<>(MemberRole.values()); role.setSelectedItem(member.role());
+            JComboBox<MemberRole> role = new JComboBox<>(new MemberRole[] {MemberRole.MEMBER, MemberRole.ADMIN}); role.setSelectedItem(member.role());
             role.setEnabled(member.role() != MemberRole.OWNER);
             role.addActionListener(event -> {
                 MemberRole selected = (MemberRole) role.getSelectedItem();

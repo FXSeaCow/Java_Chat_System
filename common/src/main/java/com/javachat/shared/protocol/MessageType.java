@@ -69,6 +69,7 @@ public enum MessageType {
     // Groups
     GROUP_CREATE_REQUEST(MessageKind.REQUEST),
     GROUP_CREATE_RESPONSE(MessageKind.RESPONSE),
+    GROUP_CREATED_EVENT(MessageKind.EVENT),
     GROUP_UPDATE_REQUEST(MessageKind.REQUEST),
     GROUP_UPDATE_RESPONSE(MessageKind.RESPONSE),
     GROUP_UPDATED_EVENT(MessageKind.EVENT),

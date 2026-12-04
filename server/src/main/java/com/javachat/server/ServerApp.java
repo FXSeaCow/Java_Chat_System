@@ -7,6 +7,7 @@ import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.net.TcpServer;
 import com.javachat.server.net.ServerMessageRouter;
 import com.javachat.shared.json.Json;
+import com.javachat.shared.protocol.MessageType;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -307,10 +308,12 @@ public final class ServerApp {
                 }
                 case "/api/messages" -> {
                     long conversationId = number(body, "conversationId");
-                    ChatRepository.MessageDelivery delivery = repository.sendMessage(conversationId,
-                            optionalNumber(body, "replyToId"), string(body, "content"));
-                    respond(exchange, 200, Map.of("id", delivery.message().get("id")));
-                    TCP_SERVER.publishMessage(delivery.message(), delivery.recipients());
+                    var sent = repository.sendMessage(conversationId,
+                            optionalNumber(body, "replyToId"), string(body, "content"), optionalRequestId(body));
+                    var payload = Map.of("id", sent.message().get("id"), "message", sent.message());
+                    if (TCP_SERVER != null && !sent.recipients().isEmpty())
+                        TCP_SERVER.publishMessage(sent.event(), sent.recipients());
+                    respond(exchange, 200, payload);
                 }
                 case "/api/friend-requests" -> {
                     repository.requestFriend(number(body, "addresseeId"));
@@ -321,10 +324,17 @@ public final class ServerApp {
                             Boolean.TRUE.equals(body.get("accept")));
                     respond(exchange, 200, Map.of("ok", true));
                 }
-                case "/api/groups" -> respond(exchange, 200, Map.of("id",
-                        repository.createGroup(string(body, "name"), string(body, "description"),
-                                Json.array(body.get("memberIds")).stream()
-                                        .map(value -> ((Number) value).longValue()).toList())));
+                case "/api/groups" -> {
+                    var members = Json.array(body.get("memberIds")).stream()
+                            .map(value -> ((Number) value).longValue()).toList();
+                    var group = repository.createGroup(string(body, "name"), string(body, "description"),
+                            members, optionalRequestId(body));
+                    var recipients = new java.util.HashSet<>(members);
+                    recipients.remove(userId);
+                    if (TCP_SERVER != null && group.created()) TCP_SERVER.publish(MessageType.GROUP_CREATED_EVENT,
+                            Map.of("conversationId", group.id()), recipients);
+                    respond(exchange, 200, Map.of("id", group.id()));
+                }
                 case "/api/groups/update" -> {
                     repository.updateGroup(number(body, "conversationId"),
                             string(body, "name"), string(body, "description"));
@@ -332,6 +342,10 @@ public final class ServerApp {
                 }
                 case "/api/groups/remove-member" -> {
                     repository.removeGroupMember(number(body, "conversationId"), number(body, "userId"));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/groups/add-member" -> {
+                    repository.addGroupMember(number(body, "conversationId"), number(body, "userId"));
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/groups/role" -> {
@@ -403,6 +417,11 @@ public final class ServerApp {
         Object value = body.get(key);
         if (!(value instanceof Number number)) throw new IllegalArgumentException("Missing number: " + key);
         return number.longValue();
+    }
+
+    private static java.util.UUID optionalRequestId(Map<String, Object> body) {
+        String value = optionalText(body, "clientRequestId");
+        return value == null ? null : java.util.UUID.fromString(value);
     }
 
     private static Long optionalNumber(Map<String, Object> body, String key) {

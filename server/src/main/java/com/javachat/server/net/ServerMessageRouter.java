@@ -190,16 +190,17 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
         }
         if (type == MessageType.MESSAGE_SEND_REQUEST) {
             ChatDtos.MessageSendRequest request = ProtocolJson.payload(payload, ChatDtos.MessageSendRequest.class);
+            if (request.clientMessageId() == null) throw new IllegalArgumentException("Missing clientMessageId");
             if (request.messageType() == null) throw new IllegalArgumentException("Missing messageType");
             if (request.messageType() != ChatMessageType.TEXT || !request.attachments().isEmpty())
                 throw new UnsupportedOperationException("Only text messages are supported");
-            ChatRepository.MessageDelivery sent = chat.sendMessage(request.conversationId(),
-                    request.replyToId(), request.content());
+            ChatRepository.SentMessage sent = chat.sendMessage(request.conversationId(),
+                    request.replyToId(), request.content(), request.clientMessageId());
             long id = ((Number) sent.message().get("id")).longValue();
-            Instant createdAt = Instant.parse((String) sent.message().get("createdAt"));
+            Instant createdAt = Instant.parse((String) sent.message().get("created_at"));
             return new TcpServer.Result(MessageType.MESSAGE_SEND_RESPONSE,
                     new ChatDtos.MessageSendResponse(id, request.clientMessageId(), createdAt),
-                    () -> server.publishMessage(sent.message(), sent.recipients().stream()
+                    () -> server.publishMessage(sent.event(), sent.recipients().stream()
                             .filter(recipient -> recipient != userId)
                             .collect(java.util.stream.Collectors.toSet())));
         }
