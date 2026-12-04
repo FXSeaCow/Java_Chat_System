@@ -17,26 +17,37 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
+import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
-import javax.swing.Scrollable;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
-import javax.swing.JMenuItem;
-import javax.swing.JPopupMenu;
 import javax.swing.ScrollPaneConstants;
+import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.plaf.basic.BasicScrollBarUI;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
-import java.awt.RenderingHints;
+import java.awt.Insets;
 import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.geom.Path2D;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -58,6 +69,10 @@ public final class ChatPanel extends JPanel {
     private static final Color CANVAS = ChatTheme.CREAM;
     private static final Color INPUT = ChatTheme.MILK;
     private static final Color BORDER = ChatTheme.BORDER;
+    private static final Color SOFT = new Color(232, 243, 239);
+    private static final Color SOFT_HOVER = new Color(214, 234, 227);
+    private static final Color DANGER = new Color(200, 69, 69);
+    private static final Color DANGER_SOFT = new Color(252, 234, 232);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
@@ -74,11 +89,10 @@ public final class ChatPanel extends JPanel {
         protected void paintComponent(Graphics graphics) {
             super.paintComponent(graphics);
             if (!getText().isEmpty() || hasFocus()) return;
-            Graphics2D g = (Graphics2D) graphics.create();
-            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            g.setColor(MUTED);
+            Graphics2D g = aa(graphics);
+            g.setColor(new Color(MUTED.getRed(), MUTED.getGreen(), MUTED.getBlue(), 190));
             g.setFont(getFont());
-            g.drawString("Nhập tin nhắn...", 0, getFontMetrics(getFont()).getAscent());
+            g.drawString("Nhập tin nhắn...", getInsets().left, getInsets().top + g.getFontMetrics().getAscent());
             g.dispose();
         }
     };
@@ -114,12 +128,10 @@ public final class ChatPanel extends JPanel {
         setBackground(CANVAS);
         messageList.setLayout(new BoxLayout(messageList, BoxLayout.Y_AXIS));
         messageList.setBackground(CANVAS);
-        messageList.setBorder(BorderFactory.createEmptyBorder(12, 33, 20, 33));
+        messageList.setBorder(BorderFactory.createEmptyBorder(14, 33, 20, 33));
         scroll = new JScrollPane(messageList);
-        scroll.setBorder(null);
         scroll.getViewport().setBackground(CANVAS);
-        scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        scroll.getVerticalScrollBar().setUnitIncrement(20);
+        thinScroll(scroll);
         body.setBackground(CANVAS);
         body.add(scroll, BorderLayout.CENTER);
         add(body, BorderLayout.CENTER);
@@ -267,6 +279,10 @@ public final class ChatPanel extends JPanel {
         renderMessages();
     }
 
+    // ------------------------------------------------------------------
+    // Header
+    // ------------------------------------------------------------------
+
     private JPanel createHeader(ConversationSummary item) {
         JPanel header = new JPanel(new BorderLayout(12, 0));
         header.setBackground(ChatTheme.MILK);
@@ -275,58 +291,48 @@ public final class ChatPanel extends JPanel {
                 BorderFactory.createEmptyBorder(11, 20, 11, 20)));
         String title = ConversationListPanel.title(item);
         header.add(new ConversationListPanel.Avatar(title,
-                item.conversation().type() == ConversationType.GROUP, 30), BorderLayout.WEST);
+                item.conversation().type() == ConversationType.GROUP, 38), BorderLayout.WEST);
         JPanel labels = new JPanel();
         labels.setOpaque(false);
         labels.setLayout(new BoxLayout(labels, BoxLayout.Y_AXIS));
         JLabel name = new JLabel(title);
-        name.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 12));
+        name.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
         name.setForeground(INK);
         JLabel type = new JLabel(item.conversation().type() == ConversationType.GROUP
                 ? "● Nhóm chat" : "● Đang hoạt động");
-        type.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 9));
+        type.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
         type.setForeground(ChatTheme.TEAL_DARK);
+        labels.add(Box.createVerticalGlue());
         labels.add(name);
-        labels.add(Box.createVerticalStrut(3));
+        labels.add(Box.createVerticalStrut(2));
         labels.add(type);
+        labels.add(Box.createVerticalGlue());
         header.add(labels, BorderLayout.CENTER);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        actions.setOpaque(false);
-        JButton find = new SearchButton();
-        find.setPreferredSize(new Dimension(25, 25));
-        find.setToolTipText("Tìm trong lịch sử chat");
+
+        JButton find = new IconButton(Glyph.SEARCH, "Tìm trong lịch sử chat");
         find.addActionListener(event -> showSearch(!searchOpen));
-        actions.add(find);
-        JButton call = headerIcon("☎", "Chức năng gọi đang phát triển");
+        JButton call = new IconButton(Glyph.PHONE, "Chức năng gọi đang phát triển");
         call.setEnabled(false);
-        actions.add(call);
-        JButton more = headerIcon("⋯", "Tùy chọn");
-        JPopupMenu menu = new JPopupMenu();
-        JMenuItem searchItem = new JMenuItem("Tìm trong hội thoại");
-        searchItem.addActionListener(event -> showSearch(true));
-        JMenuItem aiItem = new JMenuItem("Gợi ý AI");
-        aiItem.addActionListener(event -> {
+        JButton more = new IconButton(Glyph.MORE, "Tùy chọn");
+        StyledPopup menu = new StyledPopup();
+        menu.add(new PopupItem("Tìm trong hội thoại", () -> showSearch(true)));
+        menu.add(new PopupItem("Gợi ý AI", () -> {
             aiPanel.setVisible(true);
             south.revalidate();
-        });
-        menu.add(searchItem);
-        menu.add(aiItem);
-        more.addActionListener(event -> menu.show(more, 0, more.getHeight()));
-        actions.add(more);
-        header.add(actions, BorderLayout.EAST);
+        }));
+        more.addActionListener(event ->
+                menu.show(more, more.getWidth() - menu.getPreferredSize().width, more.getHeight() + 6));
+        header.add(centered(4, find, call, more), BorderLayout.EAST);
         return header;
     }
 
-    private static JButton headerIcon(String symbol, String tooltip) {
-        JButton button = new JButton(symbol);
-        button.setPreferredSize(new Dimension(25, 25));
-        button.setToolTipText(tooltip);
-        button.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 17));
-        button.setForeground(INK);
-        button.setBorder(null);
-        button.setContentAreaFilled(false);
-        button.setFocusPainted(false);
-        return button;
+    private static JPanel centered(int gap, JComponent... components) {
+        JPanel panel = new JPanel(new GridBagLayout());
+        panel.setOpaque(false);
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.insets = new Insets(0, gap, 0, 0);
+        for (JComponent component : components) panel.add(component, constraints);
+        return panel;
     }
 
     private void showSearch(boolean visible) {
@@ -336,7 +342,7 @@ public final class ChatPanel extends JPanel {
         south.setVisible(!visible);
         body.revalidate();
         body.repaint();
-        if (visible) javax.swing.SwingUtilities.invokeLater(historySearch::focusSearch);
+        if (visible) SwingUtilities.invokeLater(historySearch::focusSearch);
     }
 
     private void focusMessage(long messageId) {
@@ -344,26 +350,31 @@ public final class ChatPanel extends JPanel {
         focusedMessageId = messageId;
         showSearch(false);
         renderMessages();
-        javax.swing.SwingUtilities.invokeLater(() -> {
+        SwingUtilities.invokeLater(() -> {
             JPanel row = messageRows.get(messageId);
             if (row != null) row.scrollRectToVisible(new Rectangle(0, 0, row.getWidth(), row.getHeight()));
         });
     }
 
+    // ------------------------------------------------------------------
+    // Composer
+    // ------------------------------------------------------------------
+
     private JPanel createComposer() {
         JPanel footer = new JPanel(new BorderLayout());
         footer.setBackground(CANVAS);
-        footer.setBorder(BorderFactory.createEmptyBorder(10, 15, 14, 15));
-        JPanel input = new Bubble(INPUT, 14);
-        input.setLayout(new BorderLayout());
-        input.setBorder(BorderFactory.createEmptyBorder(7, 9, 7, 9));
+        footer.setBorder(BorderFactory.createEmptyBorder(10, 18, 16, 18));
+        Bubble input = new Bubble(INPUT, 24);
+        input.setLayout(new BorderLayout(6, 0));
+        input.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
         composer.setLineWrap(true);
         composer.setWrapStyleWord(true);
         composer.setOpaque(false);
-        composer.setBorder(null);
         composer.setForeground(INK);
-        composer.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
+        composer.setCaretColor(INK);
+        composer.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         composer.setRows(1);
+        composer.setBorder(BorderFactory.createEmptyBorder(8, 6, 8, 0));
         composer.setToolTipText("Nhấn Enter để gửi, Shift+Enter để xuống dòng");
         composer.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke("ENTER"), "send-message");
         composer.getActionMap().put("send-message", new AbstractAction() {
@@ -375,36 +386,36 @@ public final class ChatPanel extends JPanel {
             public void removeUpdate(DocumentEvent event) { updateSendState(); }
             public void changedUpdate(DocumentEvent event) { updateSendState(); }
         });
-        JButton addButton = new JButton("+");
-        addButton.setToolTipText("Gợi ý AI");
-        addButton.setForeground(SKY);
-        addButton.setBackground(ChatTheme.TEAL_PALE);
-        addButton.setBorder(BorderFactory.createEmptyBorder());
-        addButton.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 17));
-        addButton.setPreferredSize(new Dimension(27, 27));
-        addButton.addActionListener(event -> {
+        composer.addFocusListener(new FocusAdapter() {
+            @Override public void focusGained(FocusEvent event) { input.setOutline(BLUE); composer.repaint(); }
+            @Override public void focusLost(FocusEvent event) { input.setOutline(null); composer.repaint(); }
+        });
+
+        JButton aiButton = new IconButton(Glyph.SPARKLE, "Gợi ý AI");
+        aiButton.addActionListener(event -> {
             aiPanel.setVisible(!aiPanel.isVisible());
             south.revalidate();
         });
-        input.add(addButton, BorderLayout.WEST);
-        composer.setBorder(BorderFactory.createEmptyBorder(7, 10, 0, 0));
+        input.add(centered(0, aiButton), BorderLayout.WEST);
         input.add(composer, BorderLayout.CENTER);
-        sendButton.setPreferredSize(new Dimension(30, 30));
+
+        sendButton.setPreferredSize(new Dimension(34, 34));
         sendButton.setToolTipText("Gửi tin nhắn");
         sendButton.addActionListener(event -> sendMessage());
-        JPanel trailing = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        trailing.setOpaque(false);
-        JButton emoji = headerIcon("😊", "Chèn emoji");
-        JPopupMenu emojis = new JPopupMenu();
+        JButton emoji = new IconButton(Glyph.SMILE, "Chèn emoji");
+        StyledPopup emojis = new StyledPopup();
+        JPanel emojiRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 2, 0));
+        emojiRow.setOpaque(false);
         for (String symbol : new String[] {"😊", "❤️", "👍", "😂", "🎉"}) {
-            JMenuItem choice = new JMenuItem(symbol);
-            choice.addActionListener(event -> composer.insert(symbol, composer.getCaretPosition()));
-            emojis.add(choice);
+            emojiRow.add(new EmojiChip(symbol, () -> {
+                composer.insert(symbol, composer.getCaretPosition());
+                composer.requestFocusInWindow();
+            }));
         }
-        emoji.addActionListener(event -> emojis.show(emoji, 0, -emojis.getPreferredSize().height));
-        trailing.add(emoji);
-        trailing.add(sendButton);
-        input.add(trailing, BorderLayout.EAST);
+        emojis.add(emojiRow);
+        emoji.addActionListener(event -> emojis.show(emoji,
+                emoji.getWidth() - emojis.getPreferredSize().width, -emojis.getPreferredSize().height - 6));
+        input.add(centered(4, emoji, sendButton), BorderLayout.EAST);
         footer.add(input, BorderLayout.CENTER);
         updateSendState();
         return footer;
@@ -465,6 +476,10 @@ public final class ChatPanel extends JPanel {
         composer.requestFocusInWindow();
     }
 
+    // ------------------------------------------------------------------
+    // Message list
+    // ------------------------------------------------------------------
+
     private boolean isNearBottom() {
         var bar = scroll.getVerticalScrollBar();
         return bar.getValue() + bar.getVisibleAmount() >= bar.getMaximum() - 30;
@@ -498,7 +513,7 @@ public final class ChatPanel extends JPanel {
         }
         if (messages.isEmpty() && pendingMessages.values().stream()
                 .noneMatch(request -> request.conversationId() == conversationId())) {
-            JPanel emptyRow = new JPanel(new java.awt.GridBagLayout());
+            JPanel emptyRow = new JPanel(new GridBagLayout());
             emptyRow.setOpaque(false);
             emptyRow.setAlignmentX(LEFT_ALIGNMENT);
             emptyRow.setPreferredSize(new Dimension(0, 260));
@@ -521,25 +536,12 @@ public final class ChatPanel extends JPanel {
         }
         for (MessageSendRequest request : pendingMessages.values()) {
             if (request.conversationId() != conversationId()) continue;
-            JPanel row = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-            row.setOpaque(false);
-            JTextArea content = new JTextArea(request.content(), 0, 24);
-            content.setEditable(false);
-            content.setLineWrap(true);
-            content.setWrapStyleWord(true);
-            row.add(content);
-            if (failedMessages.contains(request.clientMessageId())) {
-                JButton retry = new JButton("Thử gửi lại");
-                retry.addActionListener(event -> sendListener.accept(request));
-                row.add(retry);
-            } else {
-                row.add(new JLabel("Đang gửi…"));
-            }
-            messageList.add(row);
+            messageList.add(pendingRow(request));
+            messageList.add(Box.createVerticalStrut(15));
         }
         messageList.revalidate();
         messageList.repaint();
-        if (scrollToBottom) javax.swing.SwingUtilities.invokeLater(() -> scroll.getVerticalScrollBar()
+        if (scrollToBottom) SwingUtilities.invokeLater(() -> scroll.getVerticalScrollBar()
                 .setValue(scroll.getVerticalScrollBar().getMaximum()));
     }
 
@@ -550,8 +552,7 @@ public final class ChatPanel extends JPanel {
         JLabel label = new JLabel(day.equals(LocalDate.now()) ? "HÔM NAY" : DAY.format(day)) {
             @Override
             protected void paintComponent(Graphics graphics) {
-                Graphics2D g = (Graphics2D) graphics.create();
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                Graphics2D g = aa(graphics);
                 g.setColor(ChatTheme.TEAL_PALE);
                 g.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
                 g.dispose();
@@ -560,8 +561,8 @@ public final class ChatPanel extends JPanel {
         };
         label.setForeground(MUTED);
         label.setOpaque(false);
-        label.setBorder(BorderFactory.createEmptyBorder(5, 10, 5, 10));
-        label.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 9));
+        label.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 12));
+        label.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
         row.add(label);
         return row;
     }
@@ -582,31 +583,18 @@ public final class ChatPanel extends JPanel {
         }
         boolean hasFile = message.status() != ChatMessageStatus.DELETED
                 && message.messageType() == ChatMessageType.FILE && !message.attachments().isEmpty();
-        JPanel bubble = new Bubble(own && !hasFile ? BLUE : ChatTheme.MILK, 14,
+        JPanel bubble = new Bubble(own && !hasFile ? BLUE : ChatTheme.MILK, 18,
                 message.id() == focusedMessageId);
         bubble.setLayout(new BoxLayout(bubble, BoxLayout.Y_AXIS));
-        bubble.setBorder(BorderFactory.createEmptyBorder(9, 11, 9, 11));
-        String body = content(message);
+        bubble.setBorder(BorderFactory.createEmptyBorder(9, 13, 9, 13));
         if (hasFile) {
             bubble.add(attachmentCard(message.attachments().get(0)));
         } else {
-            JTextArea text = new JTextArea(body);
-            text.setEditable(false);
-            text.setFocusable(false);
-            text.setOpaque(false);
-            text.setLineWrap(true);
-            text.setWrapStyleWord(true);
-            text.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
-            text.setForeground(own ? Color.WHITE : INK);
-            int width = Math.min(220, Math.max(70, longestLineWidth(text, body) + 8));
-            text.setSize(new Dimension(width, Short.MAX_VALUE));
-            Dimension textSize = text.getPreferredSize();
-            text.setPreferredSize(new Dimension(width, textSize.height));
-            bubble.add(text);
+            bubble.add(messageText(content(message), own ? Color.WHITE : INK));
         }
         JLabel time = new JLabel(message.createdAt() == null ? "" : TIME.format(
                 message.createdAt().atZone(ZoneId.systemDefault())));
-        time.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 9));
+        time.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 10));
         time.setForeground(MUTED);
         time.setAlignmentX(own ? RIGHT_ALIGNMENT : LEFT_ALIGNMENT);
         JPanel stack = new JPanel();
@@ -620,17 +608,66 @@ public final class ChatPanel extends JPanel {
         return row;
     }
 
+    /** A message that is still being sent, or failed and can be retried. */
+    private JPanel pendingRow(MessageSendRequest request) {
+        boolean failed = failedMessages.contains(request.clientMessageId());
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        row.setOpaque(false);
+        row.setAlignmentX(LEFT_ALIGNMENT);
+        Bubble bubble = failed
+                ? new Bubble(DANGER_SOFT, 18, false, DANGER)
+                : new Bubble(new Color(BLUE.getRed(), BLUE.getGreen(), BLUE.getBlue(), 185), 18);
+        bubble.setLayout(new BoxLayout(bubble, BoxLayout.Y_AXIS));
+        bubble.setBorder(BorderFactory.createEmptyBorder(9, 13, 9, 13));
+        bubble.add(messageText(request.content(), failed ? INK : Color.WHITE));
+        bubble.setAlignmentX(RIGHT_ALIGNMENT);
+
+        JPanel status = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        status.setOpaque(false);
+        JLabel label = new JLabel(failed ? "Gửi thất bại" : "Đang gửi…");
+        label.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 10));
+        label.setForeground(failed ? DANGER : MUTED);
+        status.add(label);
+        if (failed) {
+            ChipButton retry = new ChipButton("Thử gửi lại", true);
+            retry.addActionListener(event -> {
+                if (sendListener != null) sendListener.accept(request);
+            });
+            status.add(retry);
+        }
+        status.setAlignmentX(RIGHT_ALIGNMENT);
+
+        JPanel stack = new JPanel();
+        stack.setOpaque(false);
+        stack.setLayout(new BoxLayout(stack, BoxLayout.Y_AXIS));
+        stack.add(bubble);
+        stack.add(Box.createVerticalStrut(4));
+        stack.add(status);
+        row.add(stack);
+        return row;
+    }
+
+    private static JTextArea messageText(String body, Color color) {
+        JTextArea text = new JTextArea(body);
+        text.setEditable(false);
+        text.setFocusable(false);
+        text.setOpaque(false);
+        text.setLineWrap(true);
+        text.setWrapStyleWord(true);
+        text.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+        text.setForeground(color);
+        int width = Math.min(340, Math.max(70, longestLineWidth(text, body) + 8));
+        text.setSize(new Dimension(width, Short.MAX_VALUE));
+        Dimension size = text.getPreferredSize();
+        text.setPreferredSize(new Dimension(width, size.height));
+        return text;
+    }
+
     private static JPanel attachmentCard(MessageAttachment attachment) {
-        JPanel card = new JPanel(new BorderLayout(9, 0));
+        JPanel card = new JPanel(new BorderLayout(10, 0));
         card.setOpaque(false);
-        card.setPreferredSize(new Dimension(200, 43));
-        JLabel icon = new JLabel("▤", SwingConstants.CENTER);
-        icon.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 20));
-        icon.setForeground(BLUE);
-        icon.setOpaque(true);
-        icon.setBackground(ChatTheme.TEAL_PALE);
-        icon.setPreferredSize(new Dimension(37, 37));
-        card.add(icon, BorderLayout.WEST);
+        card.setPreferredSize(new Dimension(220, 46));
+        card.add(new FileGlyph(), BorderLayout.WEST);
         JPanel details = new JPanel();
         details.setOpaque(false);
         details.setLayout(new BoxLayout(details, BoxLayout.Y_AXIS));
@@ -638,18 +675,19 @@ public final class ChatPanel extends JPanel {
                 ? "Tệp đính kèm" : attachment.fileName();
         JLabel name = new JLabel(fileName.length() > 27 ? fileName.substring(0, 26) + "…" : fileName);
         name.setToolTipText(fileName);
-        name.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
+        name.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 12));
         name.setForeground(INK);
         String fileSize = attachment.fileSize() >= 1024 * 1024
                 ? String.format(java.util.Locale.ROOT, "%.1f MB", attachment.fileSize() / 1048576.0)
                 : Math.max(1, attachment.fileSize() / 1024) + " KB";
         JLabel size = new JLabel("Tệp đính kèm · " + fileSize);
-        size.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 9));
+        size.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
         size.setForeground(MUTED);
-        details.add(Box.createVerticalStrut(4));
+        details.add(Box.createVerticalGlue());
         details.add(name);
         details.add(Box.createVerticalStrut(3));
         details.add(size);
+        details.add(Box.createVerticalGlue());
         card.add(details, BorderLayout.CENTER);
         return card;
     }
@@ -672,30 +710,92 @@ public final class ChatPanel extends JPanel {
         };
     }
 
+    // ------------------------------------------------------------------
+    // Painting helpers and small components
+    // ------------------------------------------------------------------
+
+    private static Graphics2D aa(Graphics graphics) {
+        Graphics2D g = (Graphics2D) graphics.create();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        return g;
+    }
+
+    /** Slim, rounded, track-less vertical scrollbar. */
+    private static void thinScroll(JScrollPane pane) {
+        pane.setBorder(null);
+        pane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        JScrollBar bar = pane.getVerticalScrollBar();
+        bar.setUnitIncrement(20);
+        bar.setOpaque(false);
+        bar.setPreferredSize(new Dimension(9, 0));
+        bar.setUI(new BasicScrollBarUI() {
+            @Override
+            protected void configureScrollBarColors() {
+                super.configureScrollBarColors();
+                thumbColor = new Color(186, 208, 201);
+                trackColor = new Color(0, 0, 0, 0);
+            }
+
+            @Override protected JButton createDecreaseButton(int orientation) { return zero(); }
+            @Override protected JButton createIncreaseButton(int orientation) { return zero(); }
+            @Override protected void paintTrack(Graphics g, JComponent c, Rectangle r) { }
+
+            @Override
+            protected void paintThumb(Graphics graphics, JComponent c, Rectangle r) {
+                if (r.isEmpty() || !scrollbar.isEnabled()) return;
+                Graphics2D g = aa(graphics);
+                g.setColor(thumbColor);
+                g.fillRoundRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4, 8, 8);
+                g.dispose();
+            }
+
+            private JButton zero() {
+                JButton button = new JButton();
+                Dimension none = new Dimension(0, 0);
+                button.setPreferredSize(none);
+                button.setMinimumSize(none);
+                button.setMaximumSize(none);
+                return button;
+            }
+        });
+    }
+
     private static final class Bubble extends JPanel {
         private final Color color;
         private final int radius;
         private final boolean highlighted;
+        private Color outline;
 
         Bubble(Color color, int radius) {
-            this(color, radius, false);
+            this(color, radius, false, null);
         }
 
         Bubble(Color color, int radius, boolean highlighted) {
+            this(color, radius, highlighted, null);
+        }
+
+        Bubble(Color color, int radius, boolean highlighted, Color outline) {
             this.color = color;
             this.radius = radius;
             this.highlighted = highlighted;
+            this.outline = outline;
             setOpaque(false);
+        }
+
+        void setOutline(Color outline) {
+            this.outline = outline;
+            repaint();
         }
 
         @Override
         protected void paintComponent(Graphics graphics) {
-            Graphics2D g = (Graphics2D) graphics.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            Graphics2D g = aa(graphics);
             g.setColor(color);
             g.fillRoundRect(0, 0, getWidth(), getHeight(), radius, radius);
-            if (ChatTheme.MILK.equals(color)) {
-                g.setColor(BORDER);
+            Color line = outline != null ? outline : ChatTheme.MILK.equals(color) ? BORDER : null;
+            if (line != null) {
+                g.setColor(line);
                 g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, radius, radius);
             }
             if (highlighted) {
@@ -730,10 +830,9 @@ public final class ChatPanel extends JPanel {
 
         @Override
         protected void paintComponent(Graphics graphics) {
-            Graphics2D g = (Graphics2D) graphics.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            Graphics2D g = aa(graphics);
             g.setColor(isEnabled() ? SKY : new Color(159, 216, 203));
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
+            g.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
             g.setColor(Color.WHITE);
             g.setStroke(new BasicStroke(2.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
             int mid = getHeight() / 2;
@@ -745,23 +844,231 @@ public final class ChatPanel extends JPanel {
         }
     }
 
-    private static final class SearchButton extends JButton {
-        SearchButton() {
+    private enum Glyph { SEARCH, PHONE, MORE, SMILE, SPARKLE }
+
+    /** Flat icon button with a painted glyph (no dependence on font symbols). */
+    private static final class IconButton extends JButton {
+        private final Glyph glyph;
+        private boolean hover;
+
+        IconButton(Glyph glyph, String tooltip) {
+            this.glyph = glyph;
+            setToolTipText(tooltip);
             setBorder(null);
             setContentAreaFilled(false);
             setFocusPainted(false);
+            setOpaque(false);
+            setPreferredSize(new Dimension(34, 34));
             setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+            addMouseListener(new MouseAdapter() {
+                @Override public void mouseEntered(MouseEvent event) { hover = true; repaint(); }
+                @Override public void mouseExited(MouseEvent event) { hover = false; repaint(); }
+            });
         }
 
         @Override
         protected void paintComponent(Graphics graphics) {
-            Graphics2D g = (Graphics2D) graphics.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(INK);
-            g.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            g.drawOval(7, 7, 9, 9);
-            g.drawLine(15, 15, 20, 20);
+            Graphics2D g = aa(graphics);
+            int side = Math.min(getWidth(), getHeight());
+            if (hover && isEnabled()) {
+                g.setColor(SOFT);
+                g.fillRoundRect((getWidth() - side) / 2, (getHeight() - side) / 2, side, side, 12, 12);
+            }
+            Color color = !isEnabled() ? new Color(MUTED.getRed(), MUTED.getGreen(), MUTED.getBlue(), 120)
+                    : glyph == Glyph.SPARKLE ? BLUE : INK;
+            g.setColor(color);
+            g.setStroke(new BasicStroke(1.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            int cx = getWidth() / 2;
+            int cy = getHeight() / 2;
+            switch (glyph) {
+                case SEARCH -> {
+                    g.drawOval(cx - 7, cy - 7, 10, 10);
+                    g.drawLine(cx + 2, cy + 2, cx + 7, cy + 7);
+                }
+                case MORE -> {
+                    for (int dx = -6; dx <= 6; dx += 6) g.fillOval(cx + dx - 2, cy - 2, 4, 4);
+                }
+                case PHONE -> {
+                    g.drawRoundRect(cx - 5, cy - 8, 10, 16, 4, 4);
+                    g.drawLine(cx - 1, cy + 5, cx + 1, cy + 5);
+                }
+                case SMILE -> {
+                    g.drawOval(cx - 8, cy - 8, 16, 16);
+                    g.fillOval(cx - 4, cy - 3, 3, 3);
+                    g.fillOval(cx + 2, cy - 3, 3, 3);
+                    g.drawArc(cx - 4, cy - 3, 8, 8, 210, 120);
+                }
+                case SPARKLE -> {
+                    Path2D.Double star = new Path2D.Double();
+                    double r = 9.5;
+                    double i = 2.8;
+                    star.moveTo(cx, cy - r);
+                    star.lineTo(cx + i, cy - i);
+                    star.lineTo(cx + r, cy);
+                    star.lineTo(cx + i, cy + i);
+                    star.lineTo(cx, cy + r);
+                    star.lineTo(cx - i, cy + i);
+                    star.lineTo(cx - r, cy);
+                    star.lineTo(cx - i, cy - i);
+                    star.closePath();
+                    g.fill(star);
+                }
+            }
             g.dispose();
+        }
+    }
+
+    /** Small rounded text button used for "Thử gửi lại". */
+    private static final class ChipButton extends JButton {
+        private final boolean danger;
+        private boolean hover;
+
+        ChipButton(String text, boolean danger) {
+            super(text);
+            this.danger = danger;
+            setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
+            setForeground(danger ? DANGER : INK);
+            setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 12));
+            setContentAreaFilled(false);
+            setFocusPainted(false);
+            setOpaque(false);
+            setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+            addMouseListener(new MouseAdapter() {
+                @Override public void mouseEntered(MouseEvent event) { hover = true; repaint(); }
+                @Override public void mouseExited(MouseEvent event) { hover = false; repaint(); }
+            });
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            g.setColor(danger ? (hover ? new Color(248, 215, 212) : DANGER_SOFT) : (hover ? SOFT_HOVER : SOFT));
+            g.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+            g.dispose();
+            super.paintComponent(graphics);
+        }
+    }
+
+    private static final class FileGlyph extends JPanel {
+        FileGlyph() {
+            setOpaque(false);
+            setPreferredSize(new Dimension(40, 40));
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            g.setColor(ChatTheme.TEAL_PALE);
+            g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
+            g.setColor(BLUE);
+            g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            int cx = getWidth() / 2;
+            int cy = getHeight() / 2;
+            g.drawRoundRect(cx - 7, cy - 10, 14, 20, 4, 4);
+            g.drawLine(cx - 3, cy - 3, cx + 3, cy - 3);
+            g.drawLine(cx - 3, cy + 2, cx + 3, cy + 2);
+            g.dispose();
+        }
+    }
+
+    // ---------- rounded popup menus ----------
+
+    private static final class StyledPopup extends JPopupMenu {
+        StyledPopup() {
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            g.setColor(Color.WHITE);
+            g.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18);
+            g.setColor(BORDER);
+            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18);
+            g.dispose();
+        }
+    }
+
+    private static final class PopupItem extends JPanel {
+        private boolean hover;
+
+        PopupItem(String text, Runnable action) {
+            super(new BorderLayout());
+            setOpaque(false);
+            setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+            JLabel label = new JLabel(text);
+            label.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+            label.setForeground(INK);
+            label.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 30));
+            add(label, BorderLayout.CENTER);
+            addMouseListener(new MouseAdapter() {
+                @Override public void mouseEntered(MouseEvent event) { hover = true; repaint(); }
+                @Override public void mouseExited(MouseEvent event) { hover = false; repaint(); }
+                @Override public void mouseReleased(MouseEvent event) {
+                    if (!contains(event.getPoint())) return;
+                    Container popup = SwingUtilities.getAncestorOfClass(JPopupMenu.class, PopupItem.this);
+                    if (popup instanceof JPopupMenu menu) menu.setVisible(false);
+                    action.run();
+                }
+            });
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension size = super.getPreferredSize();
+            return new Dimension(Math.max(size.width, 190), size.height);
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            if (hover) {
+                Graphics2D g = aa(graphics);
+                g.setColor(SOFT);
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
+                g.dispose();
+            }
+            super.paintComponent(graphics);
+        }
+    }
+
+    private static final class EmojiChip extends JPanel {
+        private boolean hover;
+
+        EmojiChip(String symbol, Runnable action) {
+            super(new BorderLayout());
+            setOpaque(false);
+            setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+            JLabel label = new JLabel(symbol, SwingConstants.CENTER);
+            label.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 20));
+            label.setBorder(BorderFactory.createEmptyBorder(5, 7, 5, 7));
+            add(label, BorderLayout.CENTER);
+            addMouseListener(new MouseAdapter() {
+                @Override public void mouseEntered(MouseEvent event) { hover = true; repaint(); }
+                @Override public void mouseExited(MouseEvent event) { hover = false; repaint(); }
+                @Override public void mouseReleased(MouseEvent event) {
+                    if (!contains(event.getPoint())) return;
+                    Container popup = SwingUtilities.getAncestorOfClass(JPopupMenu.class, EmojiChip.this);
+                    if (popup instanceof JPopupMenu menu) menu.setVisible(false);
+                    action.run();
+                }
+            });
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            if (hover) {
+                Graphics2D g = aa(graphics);
+                g.setColor(SOFT);
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
+                g.dispose();
+            }
+            super.paintComponent(graphics);
         }
     }
 }

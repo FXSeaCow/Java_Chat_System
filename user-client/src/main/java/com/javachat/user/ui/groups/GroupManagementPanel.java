@@ -1,7 +1,5 @@
 package com.javachat.user.ui.groups;
 
-import com.javachat.user.ui.chat.ChatTheme;
-
 import com.javachat.shared.dto.GroupDtos.GroupUpdateRequest;
 import com.javachat.shared.dto.GroupDtos.MemberAddRequest;
 import com.javachat.shared.dto.GroupDtos.MemberRemoveRequest;
@@ -13,23 +11,20 @@ import com.javachat.shared.model.User;
 
 import javax.swing.*;
 import java.awt.*;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
 /** Group settings and member administration screen for JC-35. */
 public final class GroupManagementPanel extends JPanel {
-    private static final Color INK = ChatTheme.INK;
-    private static final Color MUTED = ChatTheme.MUTED;
-    private static final Color BLUE = ChatTheme.TEAL;
-    private static final Color BORDER = ChatTheme.BORDER;
     private final JComboBox<GroupDetails> groups = new JComboBox<>();
-    private final JTextField name = new JTextField();
+    private final GroupUi.Field name = new GroupUi.Field("Tên nhóm");
     private final JTextArea description = new JTextArea(2, 20);
     private final JPanel memberList = new JPanel();
+    private final JLabel membersTitle = GroupUi.section("Thành viên");
     private final JComboBox<User> candidates = new JComboBox<>();
-    private final Map<Long, User> users = new HashMap<>();
+    private final Map<Long, User> users = new LinkedHashMap<>();
     private List<ConversationMember> members = List.of();
     private Consumer<Long> groupSelectedListener = ignored -> { };
     private Consumer<GroupUpdateRequest> updateListener = ignored -> { };
@@ -39,67 +34,83 @@ public final class GroupManagementPanel extends JPanel {
 
     public GroupManagementPanel() {
         super(new BorderLayout());
-        setBackground(ChatTheme.CREAM);
+        setBackground(GroupUi.PAGE);
         setBorder(BorderFactory.createEmptyBorder(24, 28, 24, 28));
-        JPanel card = new JPanel(new BorderLayout(0, 18));
-        card.setBackground(ChatTheme.MILK);
-        card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(24, 26, 24, 26)));
-        JPanel header = new JPanel(); header.setOpaque(false); header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
-        JLabel title = new JLabel("Quản lý nhóm chat"); title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 24)); title.setForeground(INK);
-        title.setAlignmentX(LEFT_ALIGNMENT);
-        groups.setPreferredSize(new Dimension(230, 38));
-        groups.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
-        groups.setAlignmentX(LEFT_ALIGNMENT);
-        groups.setRenderer(new DefaultListCellRenderer() {
-            public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
-                JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, selected, focus);
-                label.setText(value instanceof GroupDetails details ? details.name() : "Chọn nhóm"); return label;
-            }
-        });
+
+        GroupUi.Round card = new GroupUi.Round(new BorderLayout(0, 18), 28, GroupUi.CARD, GroupUi.BORDER);
+        card.setBorder(BorderFactory.createEmptyBorder(26, 30, 26, 30));
+
+        // header + group picker
+        JPanel header = new JPanel();
+        header.setOpaque(false);
+        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+        header.add(GroupUi.title("Quản lý nhóm chat"));
+        GroupUi.gap(header, 6);
+        header.add(GroupUi.hint("Chỉnh sửa thông tin nhóm và quản lý thành viên."));
+        GroupUi.gap(header, 16);
+        GroupUi.Round groupBox = GroupUi.comboBox(groups,
+                value -> value instanceof GroupDetails details ? details.name() : "Chọn nhóm");
+        groupBox.setMaximumSize(new Dimension(Integer.MAX_VALUE, 46));
+        header.add(GroupUi.left(groupBox));
         groups.addActionListener(event -> selectGroup());
-        header.add(title);
-        header.add(Box.createVerticalStrut(14));
-        header.add(groups);
         card.add(header, BorderLayout.NORTH);
 
-        JPanel body = new JPanel(); body.setOpaque(false); body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
-        label(body, "Tên nhóm"); style(name); name.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40)); body.add(name);
-        body.add(Box.createVerticalStrut(12)); label(body, "Mô tả");
-        description.setLineWrap(true); description.setWrapStyleWord(true); description.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
-        description.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
-        JScrollPane descriptionScroll = new JScrollPane(description); descriptionScroll.setBorder(BorderFactory.createLineBorder(BORDER));
-        descriptionScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 68)); body.add(descriptionScroll);
-        body.add(Box.createVerticalStrut(10));
-        JButton save = new JButton("Lưu thay đổi"); save.setForeground(Color.WHITE); save.setBackground(BLUE);
-        save.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13)); save.setFocusPainted(false);
-        save.setAlignmentX(LEFT_ALIGNMENT); save.addActionListener(event -> save()); body.add(save);
-        body.add(Box.createVerticalStrut(20)); label(body, "Thành viên");
-        JPanel addRow = new JPanel(new BorderLayout(8, 0)); addRow.setOpaque(false);
-        candidates.setRenderer(new DefaultListCellRenderer() {
-            public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
-                JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, selected, focus);
-                if (value instanceof User user) label.setText(user.displayName() == null || user.displayName().isBlank()
-                        ? user.username() : user.displayName());
-                return label;
-            }
-        });
-        JButton addMember = new JButton("Thêm thành viên");
+        // scrolling body
+        GroupUi.Column body = new GroupUi.Column();
+        body.add(GroupUi.section("Thông tin nhóm"));
+        GroupUi.gap(body, 8);
+        name.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        body.add(GroupUi.left(name));
+        GroupUi.gap(body, 12);
+        body.add(GroupUi.section("Mô tả"));
+        GroupUi.gap(body, 8);
+        body.add(GroupUi.areaBox(description, 76));
+        GroupUi.gap(body, 14);
+        GroupUi.Btn save = new GroupUi.Btn("Lưu thay đổi", GroupUi.Kind.PRIMARY);
+        save.addActionListener(event -> save());
+        body.add(GroupUi.left(save));
+        GroupUi.gap(body, 22);
+        body.add(GroupUi.divider());
+        GroupUi.gap(body, 20);
+
+        body.add(membersTitle);
+        GroupUi.gap(body, 10);
+        JPanel addRow = new JPanel(new BorderLayout(10, 0));
+        addRow.setOpaque(false);
+        GroupUi.Round candidateBox = GroupUi.comboBox(candidates,
+                value -> value instanceof User user ? GroupUi.display(user) : "");
+        GroupUi.Btn addMember = new GroupUi.Btn("Thêm thành viên", GroupUi.Kind.SOFT);
         addMember.addActionListener(event -> addSelectedMember());
-        addRow.add(candidates, BorderLayout.CENTER); addRow.add(addMember, BorderLayout.EAST);
-        addRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38)); body.add(addRow);
-        body.add(Box.createVerticalStrut(8));
-        memberList.setLayout(new BoxLayout(memberList, BoxLayout.Y_AXIS)); memberList.setBackground(ChatTheme.MILK);
-        JScrollPane memberScroll = new JScrollPane(memberList); memberScroll.setBorder(BorderFactory.createLineBorder(BORDER));
-        memberScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 260)); memberScroll.setPreferredSize(new Dimension(500, 230));
-        body.add(memberScroll); card.add(body, BorderLayout.CENTER); add(card, BorderLayout.CENTER);
+        addRow.add(candidateBox, BorderLayout.CENTER);
+        addRow.add(addMember, BorderLayout.EAST);
+        addRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 46));
+        body.add(GroupUi.left(addRow));
+        GroupUi.gap(body, 12);
+
+        memberList.setOpaque(false);
+        memberList.setLayout(new BoxLayout(memberList, BoxLayout.Y_AXIS));
+        body.add(GroupUi.left(memberList));
+
+        JScrollPane scroll = new JScrollPane(body);
+        GroupUi.thinScroll(scroll);
+        card.add(scroll, BorderLayout.CENTER);
+        add(card, BorderLayout.CENTER);
+        rebuildMembers();
     }
 
     public void setGroups(List<GroupDetails> values) {
-        groups.removeAllItems(); if (values != null) values.forEach(groups::addItem);
+        groups.removeAllItems();
+        if (values != null) values.forEach(groups::addItem);
     }
-    public void setUsers(List<User> values) { users.clear(); candidates.removeAllItems(); if (values != null) values.forEach(user -> { users.put(user.id(), user); candidates.addItem(user); }); rebuildMembers(); }
-    public void setMembers(List<ConversationMember> values) { members = values == null ? List.of() : List.copyOf(values); rebuildMembers(); }
+    public void setUsers(List<User> values) {
+        users.clear();
+        if (values != null) values.forEach(user -> users.put(user.id(), user));
+        rebuildMembers();
+    }
+    public void setMembers(List<ConversationMember> values) {
+        members = values == null ? List.of() : List.copyOf(values);
+        rebuildMembers();
+    }
     public void setGroupSelectedListener(Consumer<Long> listener) { groupSelectedListener = safe(listener); }
     public void setUpdateListener(Consumer<GroupUpdateRequest> listener) { updateListener = safe(listener); }
     public void setRemoveListener(Consumer<MemberRemoveRequest> listener) { removeListener = safe(listener); }
@@ -110,51 +121,118 @@ public final class GroupManagementPanel extends JPanel {
     private void selectGroup() {
         GroupDetails details = (GroupDetails) groups.getSelectedItem();
         if (details == null) { name.setText(""); description.setText(""); return; }
-        name.setText(details.name()); description.setText(details.description() == null ? "" : details.description());
+        name.setText(details.name());
+        description.setText(details.description() == null ? "" : details.description());
         groupSelectedListener.accept(details.conversationId());
     }
+
     private void save() {
         GroupDetails details = (GroupDetails) groups.getSelectedItem();
         if (details == null || name.getText().isBlank()) return;
         updateListener.accept(new GroupUpdateRequest(details.conversationId(), name.getText().strip(),
                 description.getText().strip(), details.avatarUrl()));
     }
+
     private void addSelectedMember() {
         GroupDetails details = (GroupDetails) groups.getSelectedItem();
         User user = (User) candidates.getSelectedItem();
         if (details != null && user != null && members.stream().noneMatch(member -> member.userId() == user.id()))
             addListener.accept(new MemberAddRequest(details.conversationId(), user.id()));
     }
+
+    /** Only users who are not in the group yet can be added. */
+    private void refreshCandidates() {
+        candidates.removeAllItems();
+        for (User user : users.values()) {
+            if (members.stream().noneMatch(member -> member.userId() == user.id())) candidates.addItem(user);
+        }
+    }
+
     private void rebuildMembers() {
         memberList.removeAll();
+        refreshCandidates();
+        membersTitle.setText("Thành viên (" + members.size() + ")");
+        if (members.isEmpty()) {
+            JLabel empty = new JLabel(groups.getSelectedItem() == null
+                    ? "Chọn một nhóm để xem thành viên." : "Nhóm chưa có thành viên.");
+            empty.setFont(GroupUi.font(Font.PLAIN, 13));
+            empty.setForeground(GroupUi.MUTED);
+            empty.setAlignmentX(LEFT_ALIGNMENT);
+            memberList.add(empty);
+        }
         for (ConversationMember member : members) {
-            User user = users.get(member.userId());
-            String display = user == null ? "Người dùng " + member.userId()
-                    : user.displayName() == null || user.displayName().isBlank() ? user.username() : user.displayName();
-            JPanel row = new JPanel(new BorderLayout(10, 5)); row.setBackground(ChatTheme.MILK);
-            row.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, BORDER),
-                    BorderFactory.createEmptyBorder(9, 12, 9, 12)));
-            JLabel person = new JLabel("<html><b>" + display + "</b><br><font color='#71849D'>ID " + member.userId() + "</font></html>");
-            row.add(person, BorderLayout.NORTH);
-            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 7, 0)); actions.setOpaque(false);
-            JComboBox<MemberRole> role = new JComboBox<>(new MemberRole[] {MemberRole.MEMBER, MemberRole.ADMIN}); role.setSelectedItem(member.role());
-            role.setEnabled(member.role() != MemberRole.OWNER);
+            JComponent row = memberRow(member);
+            row.setAlignmentX(LEFT_ALIGNMENT);
+            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
+            memberList.add(row);
+            memberList.add(Box.createVerticalStrut(8));
+        }
+        memberList.revalidate();
+        memberList.repaint();
+    }
+
+    private JComponent memberRow(ConversationMember member) {
+        User user = users.get(member.userId());
+        String display = user == null ? "Người dùng " + member.userId() : GroupUi.display(user);
+        String sub = user == null ? "ID " + member.userId() : "@" + user.username() + "  ·  ID " + member.userId();
+
+        GroupUi.Round row = new GroupUi.Round(new BorderLayout(12, 0), 18, GroupUi.ROW, GroupUi.BORDER);
+        row.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
+
+        JLabel nameLabel = new JLabel(display);
+        nameLabel.setFont(GroupUi.font(Font.BOLD, 14));
+        nameLabel.setForeground(GroupUi.INK);
+        JLabel subLabel = new JLabel(sub);
+        subLabel.setFont(GroupUi.font(Font.PLAIN, 12));
+        subLabel.setForeground(GroupUi.MUTED);
+        JPanel text = new JPanel();
+        text.setOpaque(false);
+        text.setLayout(new BoxLayout(text, BoxLayout.Y_AXIS));
+        text.add(Box.createVerticalGlue());
+        text.add(nameLabel);
+        text.add(Box.createVerticalStrut(2));
+        text.add(subLabel);
+        text.add(Box.createVerticalGlue());
+
+        row.add(new GroupUi.Avatar(display, 40), BorderLayout.WEST);
+        row.add(text, BorderLayout.CENTER);
+
+        JPanel actions = new JPanel(new GridBagLayout());
+        actions.setOpaque(false);
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.insets = new Insets(0, 8, 0, 0);
+        if (member.role() == MemberRole.OWNER) {
+            actions.add(GroupUi.badge(roleLabel(MemberRole.OWNER)), gc);
+        } else {
+            JComboBox<MemberRole> role = new JComboBox<>(new MemberRole[] {MemberRole.MEMBER, MemberRole.ADMIN});
+            role.setPrototypeDisplayValue(MemberRole.ADMIN);
+            GroupUi.Round roleBox = GroupUi.comboBox(role,
+                    value -> value instanceof MemberRole r ? roleLabel(r) : "");
+            role.setSelectedItem(member.role());
             role.addActionListener(event -> {
                 MemberRole selected = (MemberRole) role.getSelectedItem();
-                if (selected != member.role()) roleListener.accept(new MemberRoleUpdateRequest(member.conversationId(), member.userId(), selected));
+                if (selected != member.role())
+                    roleListener.accept(new MemberRoleUpdateRequest(member.conversationId(), member.userId(), selected));
             });
-            JButton remove = new JButton("Xóa"); remove.setForeground(new Color(190, 55, 55)); remove.setEnabled(member.role() != MemberRole.OWNER);
-            remove.addActionListener(event -> removeListener.accept(new MemberRemoveRequest(member.conversationId(), member.userId())));
-            actions.add(role); actions.add(remove); row.add(actions, BorderLayout.SOUTH); memberList.add(row);
+            GroupUi.Btn remove = new GroupUi.Btn("Xóa", GroupUi.Kind.DANGER);
+            remove.addActionListener(event -> {
+                int answer = JOptionPane.showConfirmDialog(this, "Xóa " + display + " khỏi nhóm?",
+                        "Xóa thành viên", JOptionPane.YES_NO_OPTION);
+                if (answer == JOptionPane.YES_OPTION)
+                    removeListener.accept(new MemberRemoveRequest(member.conversationId(), member.userId()));
+            });
+            actions.add(roleBox, gc);
+            actions.add(remove, gc);
         }
-        memberList.revalidate(); memberList.repaint();
+        row.add(actions, BorderLayout.EAST);
+        return row;
     }
-    private static void label(JPanel panel, String text) {
-        JLabel label = new JLabel(text); label.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13)); label.setForeground(INK);
-        label.setAlignmentX(LEFT_ALIGNMENT); panel.add(label); panel.add(Box.createVerticalStrut(6));
-    }
-    private static void style(JTextField field) {
-        field.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
-        field.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BORDER), BorderFactory.createEmptyBorder(8, 10, 8, 10)));
+
+    private static String roleLabel(MemberRole role) {
+        return switch (role) {
+            case OWNER -> "Chủ nhóm";
+            case ADMIN -> "Quản trị viên";
+            default -> "Thành viên";
+        };
     }
 }
