@@ -58,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** Chat detail UI. Network and history loading are supplied by MainFrame's callbacks. */
 public final class ChatPanel extends JPanel {
@@ -96,6 +97,7 @@ public final class ChatPanel extends JPanel {
         }
     };
     private final JButton sendButton = new SendButton();
+    private final JButton loadOlder = new JButton("Tải tin nhắn cũ");
     private final JLabel empty = new JLabel("Chưa có tin nhắn. Hãy bắt đầu cuộc trò chuyện!", SwingConstants.CENTER);
     private final List<ChatMessage> messages = new ArrayList<>();
     private ConversationSummary conversation;
@@ -103,6 +105,10 @@ public final class ChatPanel extends JPanel {
     private long focusedMessageId = -1;
     private boolean searchOpen;
     private Consumer<MessageSendRequest> sendListener;
+    private LongConsumer loadOlderListener = ignored -> { };
+    private boolean hasOlderHistory;
+    private boolean historyLoading;
+    private boolean historyLoadFailed;
     private final Map<UUID, MessageSendRequest> pendingMessages = new java.util.LinkedHashMap<>();
     private final java.util.Set<UUID> failedMessages = new java.util.HashSet<>();
 
@@ -140,6 +146,14 @@ public final class ChatPanel extends JPanel {
         add(south, BorderLayout.SOUTH);
         historySearch.setSelectMessageListener(this::focusMessage);
         historySearch.setCloseListener(() -> showSearch(false));
+        loadOlder.setForeground(ChatTheme.TEAL_DARK);
+        loadOlder.setContentAreaFilled(false);
+        loadOlder.setFocusPainted(false);
+        loadOlder.setBorder(BorderFactory.createEmptyBorder(7, 8, 12, 8));
+        loadOlder.addActionListener(event -> {
+            if (hasOlderHistory && !historyLoading && conversationId() > 0)
+                loadOlderListener.accept(conversationId());
+        });
         empty.setForeground(MUTED);
         empty.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         renderMessages();
@@ -154,6 +168,27 @@ public final class ChatPanel extends JPanel {
     public void setSendListener(Consumer<MessageSendRequest> listener) {
         sendListener = listener;
         updateSendState();
+    }
+
+    public void setLoadOlderListener(LongConsumer listener) {
+        loadOlderListener = listener == null ? ignored -> { } : listener;
+    }
+
+    public void setHistoryLoadState(long conversationId, boolean hasMore, boolean loading, boolean failed) {
+        if (conversationId != conversationId()) return;
+        hasOlderHistory = hasMore;
+        historyLoading = loading;
+        historyLoadFailed = failed;
+        renderPreservingPosition();
+    }
+
+    public void setHistoryPage(long conversationId, List<ChatMessage> history, boolean hasMore) {
+        if (conversationId != conversationId()) return;
+        hasOlderHistory = hasMore;
+        historyLoading = false;
+        historyLoadFailed = false;
+        replaceMessages(history);
+        renderPreservingPosition();
     }
 
     public void setAiSuggestionListener(Consumer<AiDtos.ChatRequest> listener) {
@@ -187,6 +222,9 @@ public final class ChatPanel extends JPanel {
         conversation = item;
         if (changed) {
             messages.clear();
+            hasOlderHistory = false;
+            historyLoading = false;
+            historyLoadFailed = false;
             composer.setText("");
             focusedMessageId = -1;
             historySearch.setConversationTitle(ConversationListPanel.title(item));
@@ -208,6 +246,18 @@ public final class ChatPanel extends JPanel {
 
     /** Replace history for the visible conversation. Older pages can be included in the supplied list. */
     public void setMessages(List<ChatMessage> history) {
+        boolean nearBottom = messages.isEmpty() || isNearBottom();
+        replaceMessages(history);
+        if (nearBottom) renderMessages();
+        else renderPreservingPosition();
+    }
+
+    public void setOlderMessages(List<ChatMessage> history) {
+        replaceMessages(history);
+        renderPreservingPosition();
+    }
+
+    private void replaceMessages(List<ChatMessage> history) {
         messages.clear();
         if (history != null) {
             history.stream().filter(message -> message != null && message.conversationId() == conversationId())
@@ -216,10 +266,9 @@ public final class ChatPanel extends JPanel {
         messages.sort(Comparator.comparing(ChatMessage::createdAt,
                 Comparator.nullsLast(Comparator.naturalOrder())).thenComparingLong(ChatMessage::id));
         historySearch.setMessages(messages);
-        renderMessages();
     }
 
-    /** Add a server event or an acknowledged local demo message without duplicating its ID. */
+    /** Add a server event or an acknowledged message without duplicating its ID. */
     public void appendMessage(ChatMessage message) {
         if (message == null || message.conversationId() != conversationId()) return;
         messages.removeIf(existing -> existing.id() == message.id());
@@ -431,9 +480,37 @@ public final class ChatPanel extends JPanel {
     // Message list
     // ------------------------------------------------------------------
 
+    private boolean isNearBottom() {
+        var bar = scroll.getVerticalScrollBar();
+        return bar.getValue() + bar.getVisibleAmount() >= bar.getMaximum() - 30;
+    }
+
+    private void renderPreservingPosition() {
+        var bar = scroll.getVerticalScrollBar();
+        int previousMaximum = bar.getMaximum();
+        int previousValue = bar.getValue();
+        renderMessages(false);
+        javax.swing.SwingUtilities.invokeLater(() ->
+                bar.setValue(previousValue + bar.getMaximum() - previousMaximum));
+    }
+
     private void renderMessages() {
+        renderMessages(true);
+    }
+
+    private void renderMessages(boolean scrollToBottom) {
         messageList.removeAll();
         messageRows.clear();
+        if (hasOlderHistory || historyLoading) {
+            loadOlder.setText(historyLoading ? "Đang tải tin nhắn cũ..."
+                    : historyLoadFailed ? "Tải thất bại – thử lại" : "Tải tin nhắn cũ");
+            loadOlder.setEnabled(!historyLoading);
+            JPanel olderRow = new JPanel(new FlowLayout(FlowLayout.CENTER));
+            olderRow.setOpaque(false);
+            olderRow.setAlignmentX(LEFT_ALIGNMENT);
+            olderRow.add(loadOlder);
+            messageList.add(olderRow);
+        }
         if (messages.isEmpty() && pendingMessages.values().stream()
                 .noneMatch(request -> request.conversationId() == conversationId())) {
             JPanel emptyRow = new JPanel(new GridBagLayout());
@@ -464,7 +541,7 @@ public final class ChatPanel extends JPanel {
         }
         messageList.revalidate();
         messageList.repaint();
-        SwingUtilities.invokeLater(() -> scroll.getVerticalScrollBar()
+        if (scrollToBottom) SwingUtilities.invokeLater(() -> scroll.getVerticalScrollBar()
                 .setValue(scroll.getVerticalScrollBar().getMaximum()));
     }
 

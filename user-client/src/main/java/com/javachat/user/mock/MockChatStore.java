@@ -35,6 +35,9 @@ public final class MockChatStore {
     private final Map<Long, Conversation> conversations = new LinkedHashMap<>();
     private final Map<Long, GroupDetails> groups = new LinkedHashMap<>();
     private final Map<Long, List<ChatMessage>> messages = new HashMap<>();
+    private final Map<Long, Long> messageTotals = new HashMap<>();
+    private final Map<Long, Long> unreadCounts = new HashMap<>();
+    private final Map<Long, Boolean> olderHistory = new HashMap<>();
     private final List<ConversationMember> members = new ArrayList<>();
     private final List<Friendship> friendships = new ArrayList<>();
     private List<Long> onlineFriendIds = List.of(2L);
@@ -97,8 +100,25 @@ public final class MockChatStore {
             store.groups.put(id, new GroupDetails(id, number(row, "owner_id"), text(row, "name"),
                     text(row, "avatar_url"), text(row, "description"), instant(row, "created_at")));
         }
+        for (Object value : Json.array(snapshot.getOrDefault("messageCounts", List.of()))) {
+            Map<String, Object> row = Json.object(value);
+            store.messageTotals.put(number(row, "conversation_id"), number(row, "message_count"));
+        }
+        for (Object value : Json.array(snapshot.getOrDefault("unreadCounts", List.of()))) {
+            Map<String, Object> row = Json.object(value);
+            store.unreadCounts.put(number(row, "conversation_id"), number(row, "unread_count"));
+        }
+        for (ChatMessage message : parseMessageRows(snapshot)) {
+            store.messages.computeIfAbsent(message.conversationId(), ignored -> new ArrayList<>()).add(message);
+            store.nextMessageId = Math.max(store.nextMessageId, message.id() + 1);
+        }
+        return store;
+    }
+
+    /** Parse message rows shared by snapshots and paged history responses. */
+    public static List<ChatMessage> parseMessageRows(Map<String, Object> payload) {
         Map<Long, List<MessageAttachment>> attachments = new HashMap<>();
-        for (Object value : Json.array(snapshot.get("attachments"))) {
+        for (Object value : Json.array(payload.get("attachments"))) {
             Map<String, Object> row = Json.object(value);
             long messageId = number(row, "message_id");
             attachments.computeIfAbsent(messageId, ignored -> new ArrayList<>())
@@ -106,21 +126,20 @@ public final class MockChatStore {
                             text(row, "file_name"), text(row, "file_url"),
                             text(row, "mime_type"), number(row, "file_size")));
         }
-        for (Object value : Json.array(snapshot.get("messages"))) {
+        List<ChatMessage> parsed = new ArrayList<>();
+        for (Object value : Json.array(payload.get("messages"))) {
             Map<String, Object> row = Json.object(value);
             long id = number(row, "id");
             long conversationId = number(row, "conversation_id");
-            store.messages.computeIfAbsent(conversationId, ignored -> new ArrayList<>())
-                    .add(new ChatMessage(id, conversationId, optionalNumber(row, "sender_id"),
-                            optionalNumber(row, "reply_to_id"), text(row, "content"),
-                            enumValue(ChatMessageType.class, row, "message_type"),
-                            enumValue(ChatMessageStatus.class, row, "status"),
-                            instant(row, "created_at"), instant(row, "edited_at"),
-                            attachments.getOrDefault(id, List.of())));
-            store.nextMessageId = Math.max(store.nextMessageId, id + 1);
+            parsed.add(new ChatMessage(id, conversationId, optionalNumber(row, "sender_id"),
+                    optionalNumber(row, "reply_to_id"), text(row, "content"),
+                    enumValue(ChatMessageType.class, row, "message_type"),
+                    enumValue(ChatMessageStatus.class, row, "status"),
+                    instant(row, "created_at"), instant(row, "edited_at"),
+                    attachments.getOrDefault(id, List.of())));
         }
-        store.messages.values().forEach(items -> items.sort(Comparator.comparing(ChatMessage::createdAt)));
-        return store;
+        parsed.sort(Comparator.comparing(ChatMessage::createdAt).thenComparingLong(ChatMessage::id));
+        return parsed;
     }
 
     private MockChatStore(boolean seed) {
@@ -264,6 +283,83 @@ public final class MockChatStore {
         return List.copyOf(messages.getOrDefault(conversationId, List.of()));
     }
 
+    public Long oldestMessageId(long conversationId) {
+        List<ChatMessage> loaded = messages.getOrDefault(conversationId, List.of());
+        return loaded.isEmpty() ? null : loaded.getFirst().id();
+    }
+
+    public boolean hasOlderHistory(long conversationId) {
+        Boolean fromPage = olderHistory.get(conversationId);
+        if (fromPage != null) return fromPage;
+        long loaded = messages.getOrDefault(conversationId, List.of()).size();
+        return messageTotals.getOrDefault(conversationId, loaded) > loaded;
+    }
+
+    public void addHistoryPage(long conversationId, List<ChatMessage> page, boolean hasMore) {
+        for (ChatMessage message : page) {
+            if (message.conversationId() != conversationId)
+                throw new IllegalArgumentException("History page belongs to another conversation");
+            upsertMessage(message);
+        }
+        olderHistory.put(conversationId, hasMore);
+    }
+
+    /** Merge a fresh server snapshot without discarding events received while it was loading. */
+    public void mergeLiveSnapshot(MockChatStore latest) {
+        if (currentUserId != latest.currentUserId)
+            throw new IllegalArgumentException("Snapshot belongs to another user");
+        users.putAll(latest.users);
+        friendships.clear();
+        friendships.addAll(latest.friendships);
+        for (Conversation conversation : latest.conversations.values()) {
+            conversations.merge(conversation.id(), conversation, (old, fresh) ->
+                    old.updatedAt().isAfter(fresh.updatedAt()) ? old : fresh);
+        }
+        members.clear();
+        members.addAll(latest.members);
+        groups.putAll(latest.groups);
+        latest.messages.values().forEach(items -> items.forEach(this::upsertMessage));
+        latest.messageTotals.forEach((id, count) -> messageTotals.merge(id, count, Math::max));
+        latest.unreadCounts.forEach((id, count) -> unreadCounts.merge(id, count, Math::max));
+        nextConversationId = Math.max(nextConversationId, latest.nextConversationId);
+        nextMessageId = Math.max(nextMessageId, latest.nextMessageId);
+        nextFriendshipId = Math.max(nextFriendshipId, latest.nextFriendshipId);
+    }
+
+    /** Returns false when the event refers to a conversation not yet in the snapshot. */
+    public boolean recordLiveMessage(ChatMessage message) {
+        if (message == null || activeMember(message.conversationId(), currentUserId) == null)
+            return false;
+        boolean newlySeen = messages.getOrDefault(message.conversationId(), List.of()).stream()
+                .noneMatch(existing -> existing.id() == message.id());
+        upsertMessage(message);
+        if (newlySeen) {
+            if (messageTotals.containsKey(message.conversationId()))
+                messageTotals.merge(message.conversationId(), 1L, Long::sum);
+            ConversationMember mine = activeMember(message.conversationId(), currentUserId);
+            if (message.senderId() != null && message.senderId() != currentUserId
+                    && unreadCounts.containsKey(message.conversationId())
+                    && (mine.lastReadAt() == null || message.createdAt().isAfter(mine.lastReadAt())))
+                unreadCounts.merge(message.conversationId(), 1L, Long::sum);
+        }
+        Conversation conversation = conversations.get(message.conversationId());
+        if (conversation != null && message.createdAt() != null
+                && conversation.updatedAt().isBefore(message.createdAt())) {
+            conversations.put(conversation.id(), new Conversation(conversation.id(), conversation.type(),
+                    conversation.createdBy(), conversation.createdAt(), message.createdAt()));
+        }
+        return true;
+    }
+
+    private void upsertMessage(ChatMessage message) {
+        List<ChatMessage> items = messages.computeIfAbsent(message.conversationId(), ignored -> new ArrayList<>());
+        items.removeIf(existing -> existing.id() == message.id());
+        items.add(message);
+        items.sort(Comparator.comparing(ChatMessage::createdAt,
+                Comparator.nullsLast(Comparator.naturalOrder())).thenComparingLong(ChatMessage::id));
+        nextMessageId = Math.max(nextMessageId, message.id() + 1);
+    }
+
     public ChatMessage receiveMessage(Map<String, Object> row) {
         long conversationId = number(row, "conversation_id");
         Conversation conversation = conversations.get(conversationId);
@@ -271,14 +367,9 @@ public final class MockChatStore {
         ChatMessage message = new ChatMessage(number(row, "id"), conversationId,
                 optionalNumber(row, "sender_id"), optionalNumber(row, "reply_to_id"), text(row, "content"),
                 ChatMessageType.TEXT, ChatMessageStatus.SENT, instant(row, "created_at"), null, List.of());
-        List<ChatMessage> history = messages.computeIfAbsent(conversationId, ignored -> new ArrayList<>());
-        if (history.stream().anyMatch(existing -> existing.id() == message.id())) return null;
-        history.add(message);
-        history.sort(Comparator.comparing(ChatMessage::createdAt).thenComparingLong(ChatMessage::id));
-        if (message.createdAt().isAfter(conversation.updatedAt())) {
-            conversations.put(conversationId, new Conversation(conversationId, conversation.type(),
-                    conversation.createdBy(), conversation.createdAt(), message.createdAt()));
-        }
+        if (messages.getOrDefault(conversationId, List.of()).stream()
+                .anyMatch(existing -> existing.id() == message.id())) return null;
+        recordLiveMessage(message);
         return message;
     }
 
@@ -372,13 +463,15 @@ public final class MockChatStore {
             if (other != null) avatarUrl = other.avatarUrl();
         }
         ChatMessage last = messages.getOrDefault(conversation.id(), List.of()).stream()
-                .max(Comparator.comparing(ChatMessage::createdAt)).orElse(null);
+                .max(Comparator.comparing(ChatMessage::createdAt).thenComparingLong(ChatMessage::id)).orElse(null);
         ConversationMember mine = activeMember(conversation.id(), currentUserId);
-        int unread = (int) messages.getOrDefault(conversation.id(), List.of()).stream()
+        int loadedUnread = (int) messages.getOrDefault(conversation.id(), List.of()).stream()
                 .filter(message -> message.senderId() != null
                         && message.senderId() != currentUserId
                         && (mine.lastReadAt() == null || message.createdAt().isAfter(mine.lastReadAt())))
                 .count();
+        int unread = (int) Math.min(Integer.MAX_VALUE,
+                unreadCounts.getOrDefault(conversation.id(), (long) loadedUnread));
         return new ConversationSummary(conversation, title, avatarUrl, last, unread);
     }
 

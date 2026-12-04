@@ -1,31 +1,39 @@
 package com.javachat.admin.ui;
 
 import javax.swing.JButton;
-import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.RowFilter;
+import javax.swing.RowSorter;
+import javax.swing.SortOrder;
 import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.table.TableModel;
 import javax.swing.table.TableRowSorter;
 import java.awt.BorderLayout;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.text.Collator;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-/** Live account list with reversible USER account moderation. */
+/** Live account list with USER account management and moderation. */
 final class UserManagementPanel extends JPanel {
+    private static final DateTimeFormatter CREATED_AT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
     UserManagementPanel(List<Map<String, Object>> users, BiConsumer<Long, String> onStatusChange,
                         Consumer<AdminUserDialog.Input> onCreate,
-                        BiConsumer<Long, AdminUserDialog.Input> onEdit) {
+                        BiConsumer<Long, AdminUserDialog.Input> onEdit,
+                        Consumer<Long> onDelete) {
         setLayout(new BorderLayout());
         JTable table = AdminTheme.table(AdminData.table(users, row -> new Object[] {
                 AdminData.text(row, "display_name"), AdminData.text(row, "username"),
@@ -34,62 +42,69 @@ final class UserManagementPanel extends JPanel {
         }), new Object[] {"Họ tên", "Tên đăng nhập", "Email", "Ngày tạo", "Đăng nhập gần nhất", "Trạng thái"});
         AdminTheme.columnWidths(table, 155, 140, 200, 155, 155, 115);
         TableRowSorter<TableModel> sorter = new TableRowSorter<>(table.getModel());
+        Collator vietnamese = Collator.getInstance(Locale.forLanguageTag("vi-VN"));
+        sorter.setComparator(0, (left, right) -> vietnamese.compare(left, right));
+        sorter.setComparator(3, (left, right) -> LocalDateTime.parse(String.valueOf(left), CREATED_AT)
+                .compareTo(LocalDateTime.parse(String.valueOf(right), CREATED_AT)));
         table.setRowSorter(sorter);
+        sorter.setSortKeys(List.of(new RowSorter.SortKey(3, SortOrder.DESCENDING)));
 
         JPanel surface = AdminTheme.surface();
         surface.setLayout(new BorderLayout(0, 14));
         JPanel toolbar = new JPanel(new BorderLayout(0, 8));
         toolbar.setOpaque(false);
-        JPanel filters = new JPanel(new BorderLayout(12, 0));
+        JPanel filters = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
         filters.setOpaque(false);
-        JTextField search = AdminTheme.searchField("Tìm họ tên, email hoặc tên đăng nhập");
-        filters.add(search, BorderLayout.WEST);
-        JComboBox<String> statusFilter = new JComboBox<>(new String[] {"Tất cả", "Hoạt động", "Bị khóa"});
-        AdminTheme.styleComboBox(statusFilter);
-        filters.add(statusFilter, BorderLayout.EAST);
+        JTextField search = AdminTheme.searchField("Tìm theo họ tên hoặc tên đăng nhập");
+        search.setPreferredSize(new Dimension(360, 40));
+        filters.add(search);
         toolbar.add(filters, BorderLayout.NORTH);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setOpaque(false);
         JButton create = AdminTheme.button("Thêm người dùng", true);
-        JButton edit = AdminTheme.button("Sửa thông tin", false);
+        JButton edit = AdminTheme.button("Cập nhật", false);
+        JButton delete = AdminTheme.button("Xóa người dùng", false);
         JButton block = AdminTheme.button("Khóa tài khoản", false);
         JButton unblock = AdminTheme.button("Mở khóa", false);
         edit.setEnabled(false);
+        delete.setEnabled(false);
         block.setEnabled(false);
         unblock.setEnabled(false);
         actions.add(create);
         actions.add(edit);
+        actions.add(delete);
         actions.add(block);
         actions.add(unblock);
         toolbar.add(actions, BorderLayout.SOUTH);
 
+        long blocked = users.stream().filter(row -> "BLOCKED".equals(AdminData.text(row, "status"))).count();
+        JLabel summary = new JLabel();
         Runnable updateFilter = () -> {
             String query = search.getText().trim().toLowerCase(Locale.ROOT);
-            String selected = statusFilter.getSelectedIndex() == 1 ? "ACTIVE"
-                    : statusFilter.getSelectedIndex() == 2 ? "BLOCKED" : "";
             sorter.setRowFilter(new RowFilter<TableModel, Integer>() {
                 @Override public boolean include(Entry<? extends TableModel, ? extends Integer> entry) {
                     Map<String, Object> user = users.get(entry.getIdentifier());
-                    if (!selected.isEmpty() && !selected.equals(AdminData.text(user, "status"))) return false;
-                    if (query.isEmpty()) return true;
-                    return (AdminData.text(user, "display_name") + " "
-                            + AdminData.text(user, "username") + " "
-                            + AdminData.text(user, "email")).toLowerCase(Locale.ROOT).contains(query);
+                    return AdminData.text(user, "display_name").toLowerCase(Locale.ROOT).contains(query)
+                            || AdminData.text(user, "username").toLowerCase(Locale.ROOT).contains(query);
                 }
             });
+            summary.setText("Hiển thị " + table.getRowCount() + "/" + users.size()
+                    + " tài khoản · " + blocked + " bị khóa · Khóa tài khoản sẽ kết thúc các phiên đăng nhập hiện tại.");
         };
-        search.getDocument().addDocumentListener(new DocumentListener() {
+        DocumentListener listener = new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { updateFilter.run(); }
             @Override public void removeUpdate(DocumentEvent event) { updateFilter.run(); }
             @Override public void changedUpdate(DocumentEvent event) { updateFilter.run(); }
-        });
-        statusFilter.addActionListener(event -> updateFilter.run());
+        };
+        search.getDocument().addDocumentListener(listener);
+        updateFilter.run();
         table.getSelectionModel().addListSelectionListener(event -> {
             if (event.getValueIsAdjusting()) return;
             int selected = table.getSelectedRow();
             String status = selected < 0 ? "" : AdminData.text(
                     users.get(table.convertRowIndexToModel(selected)), "status");
             edit.setEnabled(selected >= 0);
+            delete.setEnabled(selected >= 0);
             block.setEnabled("ACTIVE".equals(status));
             unblock.setEnabled("BLOCKED".equals(status));
         });
@@ -104,16 +119,26 @@ final class UserManagementPanel extends JPanel {
             AdminUserDialog.Input input = AdminUserDialog.showEdit(SwingUtilities.getWindowAncestor(this), user);
             if (input != null) onEdit.accept(AdminData.number(user, "id"), input);
         });
+        delete.addActionListener(event -> {
+            int selected = table.getSelectedRow();
+            if (selected < 0) return;
+            Map<String, Object> user = users.get(table.convertRowIndexToModel(selected));
+            int answer = JOptionPane.showConfirmDialog(this,
+                    "Xóa tài khoản " + AdminData.text(user, "display_name") + " ("
+                            + AdminData.text(user, "username") + ")?\n"
+                            + "Tài khoản sẽ không thể đăng nhập và sẽ biến mất khỏi danh sách. "
+                            + "Lịch sử liên quan vẫn được lưu.",
+                    "Xác nhận xóa người dùng", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (answer == JOptionPane.YES_OPTION) onDelete.accept(AdminData.number(user, "id"));
+        });
         block.addActionListener(event -> changeStatus(table, users, onStatusChange, "BLOCKED"));
         unblock.addActionListener(event -> changeStatus(table, users, onStatusChange, "ACTIVE"));
 
         surface.add(toolbar, BorderLayout.NORTH);
         surface.add(AdminTheme.scroll(table), BorderLayout.CENTER);
-        long blocked = users.stream().filter(row -> "BLOCKED".equals(AdminData.text(row, "status"))).count();
-        surface.add(new JLabel("Hiển thị " + users.size() + " tài khoản gần nhất · " + blocked
-                + " bị khóa · Khóa tài khoản sẽ kết thúc các phiên đăng nhập hiện tại."), BorderLayout.SOUTH);
+        surface.add(summary, BorderLayout.SOUTH);
         add(AdminTheme.page("Quản lý người dùng",
-                "Tìm kiếm, kiểm tra và thay đổi trạng thái tài khoản người dùng.", surface));
+                "Tìm kiếm và quản lý tài khoản. Nhấn Họ tên hoặc Ngày tạo để sắp xếp.", surface));
     }
 
     private void changeStatus(JTable table, List<Map<String, Object>> users,

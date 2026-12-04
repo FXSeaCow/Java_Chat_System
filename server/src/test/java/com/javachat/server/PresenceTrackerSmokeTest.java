@@ -21,6 +21,12 @@ public final class PresenceTrackerSmokeTest {
         require(!tracker.onlineUserIds().contains(10L), "Logged out user stayed online");
         require(events.equals(List.of("10:ONLINE", "20:ONLINE", "10:OFFLINE")),
                 "Presence transitions were not emitted once per user");
+        tracker.online(20L, "fourth");
+        tracker.offlineUser(20L);
+        require(!tracker.onlineUserIds().contains(20L), "Deleted user stayed online");
+        tracker.offline("third");
+        require(events.equals(List.of("10:ONLINE", "20:ONLINE", "10:OFFLINE", "20:OFFLINE")),
+                "Removing a user did not emit one offline transition");
     }
 
     private static void require(boolean condition, String message) {
