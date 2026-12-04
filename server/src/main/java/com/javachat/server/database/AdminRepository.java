@@ -66,7 +66,7 @@ public final class AdminRepository {
                             WHERE s.user_id = u.id) AS last_login
                     FROM public.users u
                     WHERE u.role = 'USER' AND u.status IN ('ACTIVE', 'BLOCKED')
-                    ORDER BY u.created_at DESC LIMIT 500
+                    ORDER BY u.created_at DESC
                     """));
             data.put("friendStats", rows(connection, """
                     WITH listed AS (
@@ -191,7 +191,8 @@ public final class AdminRepository {
         return new AccountRepository(config).registerWithUsername(displayName, username, email, password);
     }
 
-    public void updateUser(long userId, String displayName, String username, String email) throws SQLException {
+    public void updateUser(long userId, String displayName, String username, String email,
+                           String password) throws SQLException {
         String name = displayName.strip();
         String login = username.strip();
         String normalizedEmail = email.strip().toLowerCase(java.util.Locale.ROOT);
@@ -202,17 +203,55 @@ public final class AdminRepository {
         if (normalizedEmail.length() > 255 ||
                 !normalizedEmail.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"))
             throw new IllegalArgumentException("Email không hợp lệ.");
-        try (Connection connection = config.openConnection();
-             PreparedStatement statement = connection.prepareStatement("""
-                     UPDATE public.users SET display_name = ?, username = ?, email = ?
-                     WHERE id = ? AND role = 'USER' AND status IN ('ACTIVE', 'BLOCKED')
-                     """)) {
-            statement.setString(1, name);
-            statement.setString(2, login);
-            statement.setString(3, normalizedEmail);
-            statement.setLong(4, userId);
-            if (statement.executeUpdate() != 1)
-                throw new IllegalArgumentException("Tài khoản người dùng không còn khả dụng.");
+        if (password != null && (password.length() < 8 || password.length() > 72))
+            throw new IllegalArgumentException("Mật khẩu mới phải có từ 8 đến 72 ký tự.");
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                try (PreparedStatement statement = connection.prepareStatement("""
+                        UPDATE public.users SET display_name = ?, username = ?, email = ?
+                        WHERE id = ? AND role = 'USER' AND status IN ('ACTIVE', 'BLOCKED')
+                        """)) {
+                    statement.setString(1, name);
+                    statement.setString(2, login);
+                    statement.setString(3, normalizedEmail);
+                    statement.setLong(4, userId);
+                    if (statement.executeUpdate() != 1)
+                        throw new IllegalArgumentException("Tài khoản người dùng không còn khả dụng.");
+                }
+                if (password != null) AccountRepository.replacePassword(connection, userId, password);
+                connection.commit();
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    public void deleteUser(long userId) throws SQLException {
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                try (PreparedStatement statement = connection.prepareStatement("""
+                        UPDATE public.users SET status = 'DELETED', updated_at = CURRENT_TIMESTAMP(3)
+                        WHERE id = ? AND role = 'USER' AND status IN ('ACTIVE', 'BLOCKED')
+                        """)) {
+                    statement.setLong(1, userId);
+                    if (statement.executeUpdate() != 1)
+                        throw new IllegalArgumentException("Tài khoản người dùng không tồn tại hoặc đã bị xóa.");
+                }
+                try (PreparedStatement sessions = connection.prepareStatement("""
+                        UPDATE public.auth_sessions SET logged_out_at = CURRENT_TIMESTAMP(3)
+                        WHERE user_id = ? AND logged_out_at IS NULL
+                        """)) {
+                    sessions.setLong(1, userId);
+                    sessions.executeUpdate();
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
         }
     }
 

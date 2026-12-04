@@ -18,6 +18,7 @@ import java.util.UUID;
 
 /** Database operations for one local development account. */
 public final class ChatRepository {
+    private static final int RECENT_MESSAGE_LIMIT = 30;
     private final DatabaseConfig config;
     private final long currentUserId;
 
@@ -96,17 +97,82 @@ public final class ChatRepository {
                     "SELECT conversation_id, owner_id, name, avatar_url, description, created_at "
                             + "FROM public.group_details WHERE conversation_id IN (" + mine + ") "
                             + "ORDER BY conversation_id", currentUserId));
-            result.put("messages", rows(connection,
-                    "SELECT id, conversation_id, sender_id, reply_to_id, content, message_type, "
-                            + "status, created_at, edited_at FROM public.messages "
-                            + "WHERE conversation_id IN (" + mine + ") ORDER BY created_at, id", currentUserId));
-            result.put("attachments", rows(connection,
-                    "SELECT a.id, a.message_id, a.file_name, a.file_url, a.mime_type, a.file_size "
-                            + "FROM public.message_attachments a JOIN public.messages m ON m.id = a.message_id "
-                            + "WHERE m.conversation_id IN (" + mine + ") ORDER BY a.id", currentUserId));
+            List<Map<String, Object>> recentMessages = rows(connection, """
+                    SELECT id, conversation_id, sender_id, reply_to_id, content, message_type,
+                           status, created_at, edited_at
+                    FROM (
+                        SELECT m.*, ROW_NUMBER() OVER (
+                            PARTITION BY m.conversation_id ORDER BY m.created_at DESC, m.id DESC
+                        ) AS page_row
+                        FROM public.messages m
+                        WHERE m.conversation_id IN (""" + mine + """
+                        )
+                    ) recent
+                    WHERE page_row <= ? ORDER BY created_at, id
+                    """, currentUserId, RECENT_MESSAGE_LIMIT);
+            result.put("messages", recentMessages);
+            result.put("attachments", attachmentsForMessages(connection, recentMessages));
+            result.put("messageCounts", rows(connection,
+                    "SELECT conversation_id, COUNT(*) AS message_count FROM public.messages "
+                            + "WHERE conversation_id IN (" + mine + ") GROUP BY conversation_id", currentUserId));
+            result.put("unreadCounts", rows(connection, """
+                    SELECT m.conversation_id, COUNT(*) AS unread_count
+                    FROM public.messages m
+                    JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
+                    WHERE cm.user_id = ? AND cm.left_at IS NULL
+                      AND m.sender_id IS NOT NULL AND m.sender_id <> ?
+                      AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
+                    GROUP BY m.conversation_id
+                    """, currentUserId, currentUserId));
             connection.commit();
             return result;
         }
+    }
+
+    public Map<String, Object> messageHistory(long conversationId, Long beforeId, int limit) throws SQLException {
+        if (conversationId <= 0 || limit < 1 || limit > 100 || beforeId != null && beforeId <= 0)
+            throw new IllegalArgumentException("Invalid history request");
+        try (Connection connection = config.openConnection()) {
+            connection.setReadOnly(true);
+            requireMember(connection, conversationId);
+            if (beforeId != null && rows(connection,
+                    "SELECT id FROM public.messages WHERE id = ? AND conversation_id = ?",
+                    beforeId, conversationId).isEmpty())
+                throw new IllegalArgumentException("History cursor is outside this conversation");
+            String cursor = beforeId == null ? "" : """
+                    AND (created_at, id) < (
+                        SELECT created_at, id FROM public.messages
+                        WHERE id = ? AND conversation_id = ?
+                    )
+                    """;
+            String sql = """
+                    SELECT id, conversation_id, sender_id, reply_to_id, content, message_type,
+                           status, created_at, edited_at
+                    FROM public.messages WHERE conversation_id = ?
+                    """ + cursor + " ORDER BY created_at DESC, id DESC LIMIT ?";
+            List<Map<String, Object>> descending = beforeId == null
+                    ? rows(connection, sql, conversationId, limit + 1)
+                    : rows(connection, sql, conversationId, beforeId, conversationId, limit + 1);
+            boolean hasMore = descending.size() > limit;
+            if (hasMore) descending.removeLast();
+            java.util.Collections.reverse(descending);
+            Map<String, Object> page = new LinkedHashMap<>();
+            page.put("messages", descending);
+            page.put("attachments", attachmentsForMessages(connection, descending));
+            page.put("hasMore", hasMore);
+            page.put("nextBeforeMessageId", hasMore ? descending.getFirst().get("id") : null);
+            return page;
+        }
+    }
+
+    private static List<Map<String, Object>> attachmentsForMessages(Connection connection,
+                                                                     List<Map<String, Object>> messages)
+            throws SQLException {
+        if (messages.isEmpty()) return List.of();
+        String placeholders = String.join(",", java.util.Collections.nCopies(messages.size(), "?"));
+        Object[] ids = messages.stream().map(message -> message.get("id")).toArray();
+        return rows(connection, "SELECT id, message_id, file_name, file_url, mime_type, file_size "
+                + "FROM public.message_attachments WHERE message_id IN (" + placeholders + ") ORDER BY id", ids);
     }
 
     public List<Long> onlineFriendIds(Set<Long> onlineUserIds) throws SQLException {
@@ -132,7 +198,8 @@ public final class ChatRepository {
         }
     }
 
-    public record SentMessage(Map<String, Object> message, Set<Long> recipients) { }
+    public record SentMessage(Map<String, Object> message, Map<String, Object> event,
+                              Set<Long> recipients) { }
 
     public SentMessage sendMessage(long conversationId, Long replyToId, String content, UUID requestId) throws SQLException {
         if (content == null || content.isBlank() || content.length() > 10000)
@@ -152,7 +219,7 @@ public final class ChatRepository {
                         if (((Number) message.get("conversation_id")).longValue() != conversationId)
                             throw new IllegalArgumentException("Request ID belongs to another conversation");
                         connection.commit();
-                        return new SentMessage(message, Set.of());
+                        return new SentMessage(message, Map.of(), Set.of());
                     }
                 }
                 if (replyToId != null && rows(connection,
@@ -162,18 +229,34 @@ public final class ChatRepository {
                 Map<String, Object> message = rows(connection, """
                         INSERT INTO public.messages (conversation_id, sender_id, reply_to_id, content, client_request_id)
                         VALUES (?, ?, ?, ?, ?)
-                        RETURNING id, conversation_id, sender_id, reply_to_id, content, created_at
+                            RETURNING id, conversation_id, sender_id, reply_to_id, content,
+                                      message_type, status, created_at, edited_at
                         """, conversationId, currentUserId, replyToId, content.strip(), requestId).getFirst();
                 execute(connection, "UPDATE public.conversations SET updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?",
                         conversationId);
                 Set<Long> recipients = conversationMemberIds(connection, conversationId);
                 connection.commit();
-                return new SentMessage(message, recipients);
+                return new SentMessage(message, messagePayload(message), recipients);
             } catch (SQLException | RuntimeException error) {
                 connection.rollback();
                 throw error;
             }
         }
+    }
+
+    private static Map<String, Object> messagePayload(Map<String, Object> row) {
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("id", row.get("id"));
+        event.put("conversationId", row.get("conversation_id"));
+        event.put("senderId", row.get("sender_id"));
+        event.put("replyToId", row.get("reply_to_id"));
+        event.put("messageType", row.get("message_type"));
+        event.put("content", row.get("content"));
+        event.put("status", row.get("status"));
+        event.put("createdAt", row.get("created_at"));
+        event.put("editedAt", row.get("edited_at"));
+        event.put("attachments", List.of());
+        return event;
     }
 
     public void requestFriend(long addresseeId) throws SQLException {

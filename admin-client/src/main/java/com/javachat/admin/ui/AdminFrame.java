@@ -185,7 +185,7 @@ public final class AdminFrame extends JFrame {
         cards.add(new GroupListPanel(AdminData.rows(snapshot, "groups")), "groups");
         cards.add(new SpamReportPanel(AdminData.rows(snapshot, "reports"), this::updateReport), "reports");
         cards.add(new UserManagementPanel(AdminData.rows(snapshot, "users"), this::updateUserStatus,
-                this::createUser, this::editUser), "users");
+                this::createUser, this::editUser, this::deleteUser), "users");
         cards.add(new FriendStatisticsPanel(AdminData.rows(snapshot, "friendStats")), "friend-stats");
         cards.add(new NewUserPanel(AdminData.rows(snapshot, "newUsers")), "new-users");
         cards.add(new ActiveUserPanel(AdminData.rows(snapshot, "activeUsers")), "active-users");
@@ -247,7 +247,12 @@ public final class AdminFrame extends JFrame {
     }
 
     private void editUser(long userId, AdminUserDialog.Input input) {
-        runUserChange(() -> api.updateUser(userId, input.displayName(), input.username(), input.email()));
+        runUserChange(() -> api.updateUser(userId, input.displayName(), input.username(),
+                input.email(), input.password()));
+    }
+
+    private void deleteUser(long userId) {
+        runUserChange(() -> api.deleteUser(userId));
     }
 
     private void runUserChange(UserChange action) {

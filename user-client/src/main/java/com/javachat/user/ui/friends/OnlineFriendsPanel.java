@@ -36,9 +36,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /** Friends who are currently online, kept up to date by USER_PRESENCE_CHANGED_EVENT. */
@@ -119,11 +121,15 @@ public final class OnlineFriendsPanel extends JPanel {
 
     /** Replace the known online users, e.g. from an initial presence snapshot. */
     public void setOnlineUserIds(Collection<Long> userIds) {
-        onlineSince.clear();
         Instant now = Instant.now();
+        Set<Long> currentOnline = new HashSet<>();
         if (userIds != null) {
-            for (Long id : userIds) if (id != null) onlineSince.put(id, now);
+            for (Long id : userIds) {
+                if (id != null) currentOnline.add(id);
+            }
         }
+        onlineSince.keySet().retainAll(currentOnline);
+        for (Long id : currentOnline) onlineSince.putIfAbsent(id, now);
         refresh();
     }
 

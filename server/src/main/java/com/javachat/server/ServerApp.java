@@ -5,6 +5,7 @@ import com.javachat.server.database.AccountRepository;
 import com.javachat.server.database.AdminRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.net.TcpServer;
+import com.javachat.server.net.ServerMessageRouter;
 import com.javachat.shared.json.Json;
 import com.javachat.shared.protocol.MessageType;
 import com.sun.net.httpserver.HttpExchange;
@@ -28,7 +29,7 @@ import java.util.concurrent.TimeUnit;
 /** Loopback-only authenticated API for the desktop client. */
 public final class ServerApp {
     private static final PresenceTracker PRESENCE = new PresenceTracker();
-    private static volatile TcpServer eventServer;
+    private static volatile TcpServer TCP_SERVER;
     private ServerApp() { }
 
     public static void main(String[] args) throws Exception {
@@ -83,7 +84,8 @@ public final class ServerApp {
                 PRESENCE.offline(token);
             }
         });
-        eventServer = tcpServer;
+        TCP_SERVER = tcpServer;
+        tcpServer.setRequestHandler(new ServerMessageRouter(databaseConfig, tcpServer, PRESENCE::onlineUserIds));
         PRESENCE.setListener((userId, status) -> {
             try {
                 Set<Long> friends = Set.copyOf(new ChatRepository(databaseConfig, userId)
@@ -123,6 +125,19 @@ public final class ServerApp {
                 Map<String, Object> snapshot = repository.snapshot();
                 snapshot.put("onlineFriendIds", repository.onlineFriendIds(PRESENCE.onlineUserIds()));
                 respond(exchange, 200, snapshot);
+                return;
+            }
+            if ("GET".equals(method) && "/api/messages/history".equals(path)) {
+                long userId = authenticatedUser(exchange, accounts);
+                if (userId < 0) return;
+                long conversationId = queryNumber(exchange, "conversationId", true);
+                Long beforeId = queryNumber(exchange, "beforeId", false);
+                Long requestedLimit = queryNumber(exchange, "limit", false);
+                if (requestedLimit != null && (requestedLimit < 1 || requestedLimit > 100))
+                    throw new IllegalArgumentException("History limit must be between 1 and 100");
+                int limit = requestedLimit == null ? 30 : requestedLimit.intValue();
+                respond(exchange, 200, new ChatRepository(databaseConfig, userId)
+                        .messageHistory(conversationId, beforeId, limit));
                 return;
             }
             if ("GET".equals(method) && "/api/presence".equals(path)) {
@@ -231,8 +246,10 @@ public final class ServerApp {
                     return;
                 }
                 if ("/api/admin/users/status".equals(path)) {
-                    new AdminRepository(databaseConfig).updateUserStatus(
-                            number(body, "userId"), string(body, "status"));
+                    long userId = number(body, "userId");
+                    String status = string(body, "status");
+                    new AdminRepository(databaseConfig).updateUserStatus(userId, status);
+                    if ("BLOCKED".equals(status)) PRESENCE.offlineUser(userId);
                     respond(exchange, 200, Map.of("ok", true));
                     return;
                 }
@@ -244,9 +261,18 @@ public final class ServerApp {
                     return;
                 }
                 if ("/api/admin/users/update".equals(path)) {
-                    new AdminRepository(databaseConfig).updateUser(
-                            number(body, "userId"), string(body, "displayName"),
-                            string(body, "username"), string(body, "email"));
+                    long userId = number(body, "userId");
+                    String password = optionalText(body, "password");
+                    new AdminRepository(databaseConfig).updateUser(userId, string(body, "displayName"),
+                            string(body, "username"), string(body, "email"), password);
+                    if (password != null) PRESENCE.offlineUser(userId);
+                    respond(exchange, 200, Map.of("ok", true));
+                    return;
+                }
+                if ("/api/admin/users/delete".equals(path)) {
+                    long userId = number(body, "userId");
+                    new AdminRepository(databaseConfig).deleteUser(userId);
+                    PRESENCE.offlineUser(userId);
                     respond(exchange, 200, Map.of("ok", true));
                     return;
                 }
@@ -293,8 +319,8 @@ public final class ServerApp {
                     var sent = repository.sendMessage(conversationId,
                             optionalNumber(body, "replyToId"), string(body, "content"), optionalRequestId(body));
                     var payload = Map.of("id", sent.message().get("id"), "message", sent.message());
-                    if (eventServer != null) eventServer.publish(MessageType.MESSAGE_CREATED_EVENT,
-                            payload, sent.recipients());
+                    if (TCP_SERVER != null && !sent.recipients().isEmpty())
+                        TCP_SERVER.publishMessage(sent.event(), sent.recipients());
                     respond(exchange, 200, payload);
                 }
                 case "/api/friend-requests" -> {
@@ -313,7 +339,7 @@ public final class ServerApp {
                             members, optionalRequestId(body));
                     var recipients = new java.util.HashSet<>(members);
                     recipients.remove(userId);
-                    if (eventServer != null && group.created()) eventServer.publish(MessageType.GROUP_CREATED_EVENT,
+                    if (TCP_SERVER != null && group.created()) TCP_SERVER.publish(MessageType.GROUP_CREATED_EVENT,
                             Map.of("conversationId", group.id()), recipients);
                     respond(exchange, 200, Map.of("id", group.id()));
                 }
@@ -376,6 +402,23 @@ public final class ServerApp {
     private static String bearerToken(HttpExchange exchange) {
         String header = exchange.getRequestHeaders().getFirst("Authorization");
         return header != null && header.startsWith("Bearer ") ? header.substring(7) : null;
+    }
+
+    private static Long queryNumber(HttpExchange exchange, String key, boolean required) {
+        String query = exchange.getRequestURI().getQuery();
+        if (query != null) for (String parameter : query.split("&")) {
+            String[] pair = parameter.split("=", 2);
+            if (pair[0].equals(key)) {
+                if (pair.length != 2) break;
+                try {
+                    return Long.parseLong(pair[1]);
+                } catch (NumberFormatException error) {
+                    throw new IllegalArgumentException("Invalid query number: " + key);
+                }
+            }
+        }
+        if (required) throw new IllegalArgumentException("Missing query number: " + key);
+        return null;
     }
 
     private static long number(Map<String, Object> body, String key) {

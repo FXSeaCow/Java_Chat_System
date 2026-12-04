@@ -12,6 +12,11 @@ import java.util.Properties;
 
 /** Loads server-side PostgreSQL settings from config.properties or environment variables. */
 public record DatabaseConfig(String url, String username, String password) {
+    @Override
+    public String toString() {
+        return "DatabaseConfig[url=<redacted>, username=<redacted>, password=<redacted>]";
+    }
+
     public static DatabaseConfig load() throws IOException {
         String configPath = System.getenv().getOrDefault("JAVA_CHAT_CONFIG", "config.properties");
         Properties properties = new Properties();

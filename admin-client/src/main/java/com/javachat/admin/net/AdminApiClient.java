@@ -9,6 +9,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Role-checked loopback API client; database credentials remain on the server. */
@@ -54,9 +55,16 @@ public final class AdminApiClient {
                 "displayName", displayName, "username", username, "email", email, "password", password));
     }
 
-    public void updateUser(long userId, String displayName, String username, String email) throws IOException {
-        request("POST", "/api/admin/users/update", Map.of(
+    public void updateUser(long userId, String displayName, String username, String email,
+                           String password) throws IOException {
+        Map<String, Object> body = new LinkedHashMap<>(Map.of(
                 "userId", userId, "displayName", displayName, "username", username, "email", email));
+        if (password != null) body.put("password", password);
+        request("POST", "/api/admin/users/update", body);
+    }
+
+    public void deleteUser(long userId) throws IOException {
+        request("POST", "/api/admin/users/delete", Map.of("userId", userId));
     }
 
     public void logout() throws IOException {

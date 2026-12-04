@@ -53,6 +53,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** Main chat shell: conversation list on the left, chat panel on the right. */
 public final class MainFrame extends JFrame {
@@ -77,6 +78,10 @@ public final class MainFrame extends JFrame {
     private final GroupManagementPanel groupManagement = new GroupManagementPanel();
     private final ProfilePanel profile = new ProfilePanel();
     private final JPanel navigation = new RailPanel();
+    private final JPanel networkBanner = new JPanel(new BorderLayout(12, 0));
+    private final JLabel networkStatus = new JLabel();
+    private final JButton reconnectButton = new JButton("Kết nối lại");
+    private Runnable reconnectListener = () -> { };
     private Timer railAnimation;
     private int railWidth = RAIL_COLLAPSED;
     private JButton chatsButton;
@@ -186,7 +191,18 @@ public final class MainFrame extends JFrame {
         windowControls.add(close);
         header.add(windowControls, BorderLayout.EAST);
         installWindowDrag(header, brandIcon, brandText, appName, caption);
-        outer.add(header, BorderLayout.NORTH);
+        networkBanner.setBackground(new Color(255, 237, 204));
+        networkBanner.setBorder(javax.swing.BorderFactory.createEmptyBorder(8, 18, 8, 18));
+        networkStatus.setForeground(INK);
+        networkBanner.add(networkStatus, BorderLayout.CENTER);
+        reconnectButton.addActionListener(event -> reconnectListener.run());
+        networkBanner.add(reconnectButton, BorderLayout.EAST);
+        networkBanner.setVisible(false);
+        JPanel top = new JPanel(new BorderLayout());
+        top.setOpaque(false);
+        top.add(header, BorderLayout.NORTH);
+        top.add(networkBanner, BorderLayout.SOUTH);
+        outer.add(top, BorderLayout.NORTH);
         outer.add(workspace, BorderLayout.CENTER);
         installWindowResize(outer);
         add(outer, BorderLayout.CENTER);
@@ -573,6 +589,19 @@ public final class MainFrame extends JFrame {
         onlineFriends.setOnlineUserIds(userIds);
     }
 
+    /** Called on the Swing event thread when realtime connection state changes. */
+    public void setNetworkStatus(String message, boolean allowReconnect) {
+        networkBanner.setVisible(message != null);
+        networkStatus.setText(message == null ? "" : message);
+        reconnectButton.setVisible(allowReconnect);
+        getContentPane().revalidate();
+        getContentPane().repaint();
+    }
+
+    public void setReconnectListener(Runnable listener) {
+        reconnectListener = listener == null ? () -> { } : listener;
+    }
+
     /** Apply USER_PRESENCE_CHANGED_EVENT on the Swing event dispatch thread. */
     public void applyPresence(PresenceChangedEvent event) {
         onlineFriends.applyPresence(event);
@@ -684,6 +713,22 @@ public final class MainFrame extends JFrame {
     /** Called after MESSAGE_HISTORY_RESPONSE for the selected conversation. */
     public void setMessages(long conversationId, List<ChatMessage> messages) {
         if (chat.conversationId() == conversationId) chat.setMessages(messages);
+    }
+
+    public long activeConversationId() {
+        return chat.conversationId();
+    }
+
+    public void setHistoryLoadState(long conversationId, boolean hasMore, boolean loading, boolean failed) {
+        chat.setHistoryLoadState(conversationId, hasMore, loading, failed);
+    }
+
+    public void setHistoryPage(long conversationId, List<ChatMessage> messages, boolean hasMore) {
+        chat.setHistoryPage(conversationId, messages, hasMore);
+    }
+
+    public void setLoadOlderMessagesListener(LongConsumer listener) {
+        chat.setLoadOlderListener(listener);
     }
 
     /** Called after MESSAGE_CREATED_EVENT or a successful send response. */

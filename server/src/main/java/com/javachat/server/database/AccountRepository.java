@@ -275,7 +275,7 @@ public final class AccountRepository {
         delivery.send(password);
     }
 
-    private static void replacePassword(Connection connection, long userId, String password) throws SQLException {
+    static void replacePassword(Connection connection, long userId, String password) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 """
                 UPDATE public.users SET password_hash = ?, reset_password_hash = NULL,
