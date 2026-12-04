@@ -2,6 +2,8 @@ package com.javachat.user.net;
 
 import com.javachat.shared.json.Json;
 import com.javachat.shared.dto.ChatDtos.MessageHistoryResponse;
+import com.javachat.shared.dto.ProtocolMessage;
+import com.google.gson.JsonElement;
 import com.javachat.user.mock.MockChatStore;
 
 import java.io.IOException;
@@ -33,11 +35,13 @@ public final class LiveApiClient {
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5)).build();
     private final URI base;
+    private final ClientNetworkConfig networkConfig;
     private volatile String token;
     private volatile List<Long> onlineFriendIdsAtLogin = List.of();
 
     public LiveApiClient() throws IOException {
-        String value = System.getenv().getOrDefault("JAVA_CHAT_API_URL", "http://127.0.0.1:8080");
+        networkConfig = ClientNetworkConfig.load();
+        String value = System.getenv().getOrDefault("JAVA_CHAT_API_URL", networkConfig.httpBase().toString());
         base = URI.create(value);
         if (!"http".equals(base.getScheme()) || base.getHost() == null
                 || !InetAddress.getByName(base.getHost()).isLoopbackAddress()) {
@@ -76,8 +80,16 @@ public final class LiveApiClient {
     public PresenceSocketClient listenForEvents(Consumer<PresenceChangedEvent> onEvent,
                                                Consumer<ChatMessage> onMessage, Runnable onConnected) {
         if (token == null) throw new IllegalStateException("Login is required");
-        int port = Integer.parseInt(System.getenv().getOrDefault("JAVA_CHAT_TCP_PORT", "9090"));
-        return new PresenceSocketClient(base.getHost(), port, token, onEvent, onMessage, onConnected);
+        return new PresenceSocketClient(base.getHost(), networkConfig.tcpPort(), token,
+                onEvent, onMessage, onConnected);
+    }
+
+    public SocketApiClient openSocket(Consumer<ProtocolMessage<JsonElement>> onEvent,
+                                      Consumer<SocketApiClient> onConnected,
+                                      Runnable onDisconnected, Runnable onSessionExpired) {
+        if (token == null) throw new IllegalStateException("Login is required");
+        return new SocketApiClient(new ClientNetworkConfig(base.getHost(), networkConfig.httpPort(),
+                networkConfig.tcpPort()), token, onEvent, onConnected, onDisconnected, onSessionExpired);
     }
 
     public Map<String, Object> post(String path, Map<String, Object> body) throws IOException {

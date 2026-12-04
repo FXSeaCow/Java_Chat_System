@@ -29,6 +29,7 @@ final class AdminUserDialog extends JDialog {
     private final JTextField username = new JTextField();
     private final JTextField email = new JTextField();
     private final JPasswordField password = new JPasswordField();
+    private final JPasswordField confirmPassword = new JPasswordField();
     private final JLabel error = new JLabel(" ");
     private Input result;
 
@@ -36,8 +37,8 @@ final class AdminUserDialog extends JDialog {
         super(owner, current == null ? "Thêm người dùng" : "Sửa người dùng", ModalityType.APPLICATION_MODAL);
         creating = current == null;
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
-        setSize(510, creating ? 525 : 445);
-        setMinimumSize(new Dimension(470, creating ? 510 : 430));
+        setSize(510, 610);
+        setMinimumSize(new Dimension(470, 590));
         setLocationRelativeTo(owner);
         JPanel root = new JPanel(new BorderLayout(0, 18));
         root.setBackground(AdminTheme.BACKGROUND);
@@ -53,7 +54,9 @@ final class AdminUserDialog extends JDialog {
         addField(form, "Họ tên *", name);
         addField(form, "Tên đăng nhập *", username);
         addField(form, "Email *", email);
-        if (creating) addField(form, "Mật khẩu * (ít nhất 8 ký tự)", password);
+        addField(form, creating ? "Mật khẩu * (ít nhất 8 ký tự)"
+                : "Mật khẩu mới (để trống nếu giữ nguyên)", password);
+        addField(form, "Xác nhận mật khẩu", confirmPassword);
         error.setForeground(AdminTheme.DANGER);
         error.setFont(AdminTheme.BODY);
         error.setAlignmentX(LEFT_ALIGNMENT);
@@ -112,7 +115,8 @@ final class AdminUserDialog extends JDialog {
         String displayName = name.getText().trim();
         String login = username.getText().trim();
         String address = email.getText().trim().toLowerCase(Locale.ROOT);
-        char[] secret = creating ? password.getPassword() : new char[0];
+        char[] secret = password.getPassword();
+        char[] confirmation = confirmPassword.getPassword();
         try {
             if (displayName.length() < 2 || displayName.length() > 100) {
                 error.setText("Họ tên phải có từ 2 đến 100 ký tự.");
@@ -126,12 +130,19 @@ final class AdminUserDialog extends JDialog {
                 error.setText("Email không hợp lệ.");
                 return;
             }
-            if (creating && (secret.length < 8 || secret.length > 72)) {
+            if ((creating || secret.length > 0) && (secret.length < 8 || secret.length > 72)) {
                 error.setText("Mật khẩu phải có từ 8 đến 72 ký tự.");
                 return;
             }
-            result = new Input(displayName, login, address, creating ? new String(secret) : null);
+            if (!Arrays.equals(secret, confirmation)) {
+                error.setText("Xác nhận mật khẩu không khớp.");
+                return;
+            }
+            result = new Input(displayName, login, address, secret.length == 0 ? null : new String(secret));
             dispose();
-        } finally { Arrays.fill(secret, '\0'); }
+        } finally {
+            Arrays.fill(secret, '\0');
+            Arrays.fill(confirmation, '\0');
+        }
     }
 }

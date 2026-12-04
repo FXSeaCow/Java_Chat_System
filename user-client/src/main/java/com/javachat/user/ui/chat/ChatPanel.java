@@ -245,7 +245,7 @@ public final class ChatPanel extends JPanel {
         historySearch.setMessages(messages);
     }
 
-    /** Add a server event or an acknowledged local demo message without duplicating its ID. */
+    /** Add a server event or an acknowledged message without duplicating its ID. */
     public void appendMessage(ChatMessage message) {
         if (message == null || message.conversationId() != conversationId()) return;
         messages.removeIf(existing -> existing.id() == message.id());

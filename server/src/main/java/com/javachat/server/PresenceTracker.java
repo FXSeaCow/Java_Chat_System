@@ -42,6 +42,14 @@ public final class PresenceTracker {
         if (becameOffline != null) listener.accept(becameOffline, PresenceStatus.OFFLINE);
     }
 
+    public void offlineUser(long userId) {
+        boolean removed;
+        synchronized (sessions) {
+            removed = sessions.entrySet().removeIf(entry -> entry.getValue().userId() == userId);
+        }
+        if (removed) listener.accept(userId, PresenceStatus.OFFLINE);
+    }
+
     public Set<Long> onlineUserIds() {
         Instant cutoff = Instant.now().minus(TIMEOUT);
         Set<Long> expired = new HashSet<>();

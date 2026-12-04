@@ -1,12 +1,14 @@
 package com.javachat.user;
 
-import com.javachat.shared.dto.AiDtos;
 import com.javachat.shared.dto.AuthDtos.PresenceChangedEvent;
+import com.javachat.shared.dto.FriendDtos.FriendListResponse;
 import com.javachat.shared.dto.FriendDtos.FriendRequestDecision;
-import com.javachat.shared.model.PresenceStatus;
+import com.javachat.shared.json.ProtocolJson;
+import com.javachat.shared.model.ChatMessage;
+import com.javachat.shared.protocol.MessageType;
 import com.javachat.user.mock.MockChatStore;
 import com.javachat.user.net.LiveApiClient;
-import com.javachat.user.net.PresenceSocketClient;
+import com.javachat.user.net.SocketApiClient;
 import com.javachat.user.ui.chat.MainFrame;
 import com.javachat.user.ui.auth.LoginFrame;
 
@@ -31,40 +33,31 @@ public final class UserClientApp {
     private UserClientApp() { }
 
     public static void main(String[] args) {
-        if (List.of(args).contains("--preview-otp")) {
-            SwingUtilities.invokeLater(LoginFrame::previewOtp);
-            return;
-        }
-        boolean demo = List.of(args).contains("--demo");
-        if (!demo) CompletableFuture.runAsync(() -> {
+        CompletableFuture.runAsync(() -> {
             try {
                 new LiveApiClient().post("/api/app-launch", launchData());
             } catch (java.io.IOException error) {
                 System.err.println("Không ghi được lần mở ứng dụng.");
             }
         });
-        SwingUtilities.invokeLater(() -> showLogin(demo));
+        SwingUtilities.invokeLater(UserClientApp::showLogin);
     }
 
     private static Map<String, Object> launchData() {
         return Map.of("launchId", LAUNCH_ID, "openedAt", OPENED_AT);
     }
 
-    private static void showLogin(boolean demo) {
+    private static void showLogin() {
         AtomicReference<LiveApiClient> authenticatedApi = new AtomicReference<>();
         LoginFrame login = new LoginFrame(() -> {
             MainFrame frame = new MainFrame();
             LiveApiClient api = authenticatedApi.get();
-            if (api != null) frame.setOnlineUserIds(api.onlineFriendIdsAtLogin());
-            frame.setLogoutListener(() -> logout(frame, api, demo));
+            frame.setOnlineUserIds(api.onlineFriendIdsAtLogin());
+            frame.setLogoutListener(() -> logout(frame, api));
             frame.setPasswordChangeListener(request -> changePassword(frame, api, request));
             frame.setVisible(true);
-            if (demo) {
-                bind(frame, new MockChatStore(), null);
-            } else {
-                loadLive(frame, api);
-            }
-        }, demo ? null : (loginName, password) -> {
+            loadLive(frame, api);
+        }, (loginName, password) -> {
             LiveApiClient api = new LiveApiClient();
             api.login(loginName, password);
             authenticatedApi.set(api);
@@ -75,13 +68,13 @@ public final class UserClientApp {
                     System.err.println("Không ghi được lần mở ứng dụng.");
                 }
             });
-        }, demo ? null : email -> {
+        }, email -> {
             new LiveApiClient().post("/api/auth/register/send-otp", Map.of("email", email));
-        }, demo ? null : (displayName, email, password, otp) -> {
+        }, (displayName, email, password, otp) -> {
             var result = new LiveApiClient().post("/api/auth/register", Map.of(
                     "displayName", displayName, "email", email, "password", password, "otp", otp));
             return ((Number) result.get("userId")).longValue();
-        }, demo ? null : (email, otp) -> {
+        }, (email, otp) -> {
             var api = new LiveApiClient();
             if (otp == null) {
                 api.post("/api/auth/reset-password/send-otp", Map.of("email", email));
@@ -92,12 +85,7 @@ public final class UserClientApp {
         login.setVisible(true);
     }
 
-    private static void logout(MainFrame frame, LiveApiClient api, boolean demo) {
-        if (api == null) {
-            frame.dispose();
-            showLogin(demo);
-            return;
-        }
+    private static void logout(MainFrame frame, LiveApiClient api) {
         frame.setLogoutPending(true);
         CompletableFuture.runAsync(() -> {
             try {
@@ -107,7 +95,7 @@ public final class UserClientApp {
             }
         }).whenComplete((ignored, error) -> SwingUtilities.invokeLater(() -> {
             frame.dispose();
-            showLogin(false);
+            showLogin();
             if (error != null) {
                 showError(null, "Đã đăng xuất trên máy này, nhưng server chưa xác nhận hủy phiên.", error);
             }
@@ -116,10 +104,6 @@ public final class UserClientApp {
 
     private static void changePassword(MainFrame frame, LiveApiClient api,
                                        com.javachat.shared.dto.AuthDtos.ChangePasswordRequest request) {
-        if (api == null) {
-            frame.setPasswordChangeFailed("Chế độ demo không đổi mật khẩu. Hãy đăng nhập ở chế độ live.");
-            return;
-        }
         CompletableFuture.runAsync(() -> {
             try {
                 api.changePassword(request.currentPassword(), request.newPassword());
@@ -136,7 +120,7 @@ public final class UserClientApp {
             }
             frame.setPasswordChangeSucceeded();
             frame.dispose();
-            showLogin(false);
+            showLogin();
             JOptionPane.showMessageDialog(null,
                     "Đã đổi mật khẩu. Vui lòng đăng nhập lại bằng mật khẩu mới.",
                     "E-Chat", JOptionPane.INFORMATION_MESSAGE);
@@ -173,12 +157,12 @@ public final class UserClientApp {
                 frame.openConversation(current.get().directConversationWith(friend.id())));
         frame.setOpenConversationListener(item -> {
             long conversationId = item.conversation().id();
-            frame.setHistoryLoadState(conversationId, api != null && current.get().hasOlderHistory(conversationId),
+            frame.setHistoryLoadState(conversationId, current.get().hasOlderHistory(conversationId),
                     loadingHistory.contains(conversationId), failedHistory.contains(conversationId));
             frame.setMessages(conversationId, current.get().messages(conversationId));
         });
         frame.setLoadOlderMessagesListener(conversationId -> {
-            if (api == null || !current.get().hasOlderHistory(conversationId)
+            if (!current.get().hasOlderHistory(conversationId)
                     || !loadingHistory.add(conversationId)) return;
             failedHistory.remove(conversationId);
             Long beforeId = current.get().oldestMessageId(conversationId);
@@ -205,42 +189,27 @@ public final class UserClientApp {
 
         frame.setRespondFriendRequestListener(request -> {
             boolean accept = request.decision() == FriendRequestDecision.ACCEPT;
-            if (api == null) {
-                current.get().respondToFriendRequest(request.friendshipId(), accept);
-                refresh(frame, current.get());
-            } else runRemote(frame, api, current, () -> {
+            runRemote(frame, api, current, () -> {
                 api.post("/api/friend-requests/respond", Map.of(
                         "friendshipId", request.friendshipId(), "accept", accept));
                 return null;
             });
         });
         frame.setAddFriendListener(request -> {
-            if (api == null) {
-                current.get().sendFriendRequest(request.addresseeId());
-                refresh(frame, current.get());
-            } else runRemote(frame, api, current, () -> {
+            runRemote(frame, api, current, () -> {
                 api.post("/api/friend-requests", Map.of("addresseeId", request.addresseeId()));
                 return null;
             });
         });
         frame.setSendMessageListener(request -> {
-            if (api == null) {
-                frame.appendMessage(current.get().send(request));
-                frame.setConversations(current.get().conversationSummaries());
-            } else {
-                Map<String, Object> body = new LinkedHashMap<>();
-                body.put("conversationId", request.conversationId());
-                body.put("replyToId", request.replyToId());
-                body.put("content", request.content());
-                sendMessageRemote(frame, api, current, body);
-            }
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("conversationId", request.conversationId());
+            body.put("replyToId", request.replyToId());
+            body.put("content", request.content());
+            sendMessageRemote(frame, api, current, body);
         });
         frame.setCreateGroupListener(request -> {
-            if (api == null) {
-                var created = current.get().createGroup(request);
-                refresh(frame, current.get());
-                frame.openConversation(created);
-            } else runRemote(frame, api, current, () -> {
+            runRemote(frame, api, current, () -> {
                 var result = api.post("/api/groups", Map.of(
                         "name", request.name(), "description", request.description(),
                         "memberIds", request.initialMemberIds()));
@@ -248,10 +217,7 @@ public final class UserClientApp {
             });
         });
         frame.setUpdateGroupListener(request -> {
-            if (api == null) {
-                current.get().updateGroup(request);
-                refresh(frame, current.get());
-            } else runRemote(frame, api, current, () -> {
+            runRemote(frame, api, current, () -> {
                 api.post("/api/groups/update", Map.of(
                         "conversationId", request.conversationId(), "name", request.name(),
                         "description", request.description()));
@@ -259,20 +225,14 @@ public final class UserClientApp {
             });
         });
         frame.setRemoveGroupMemberListener(request -> {
-            if (api == null) {
-                current.get().removeGroupMember(request.conversationId(), request.userId());
-                frame.setGroupMembers(current.get().groupMembers(request.conversationId()));
-            } else runRemote(frame, api, current, () -> {
+            runRemote(frame, api, current, () -> {
                 api.post("/api/groups/remove-member", Map.of(
                         "conversationId", request.conversationId(), "userId", request.userId()));
                 return null;
             });
         });
         frame.setMemberRoleListener(request -> {
-            if (api == null) {
-                current.get().changeGroupRole(request.conversationId(), request.userId(), request.role());
-                frame.setGroupMembers(current.get().groupMembers(request.conversationId()));
-            } else runRemote(frame, api, current, () -> {
+            runRemote(frame, api, current, () -> {
                 api.post("/api/groups/role", Map.of(
                         "conversationId", request.conversationId(), "userId", request.userId(),
                         "role", request.role().name()));
@@ -280,11 +240,7 @@ public final class UserClientApp {
             });
         });
         frame.setProfileUpdateListener(request -> {
-            if (api == null) {
-                frame.setProfileUpdateSucceeded(current.get().updateProfile(request));
-                refresh(frame, current.get());
-            } else {
-                CompletableFuture.runAsync(() -> {
+            CompletableFuture.runAsync(() -> {
                     try {
                         Map<String, Object> body = new LinkedHashMap<>();
                         body.put("displayName", request.displayName());
@@ -305,30 +261,19 @@ public final class UserClientApp {
                     frame.setProfileUpdateSucceeded(current.get().updateProfile(request));
                     refresh(frame, current.get());
                 }));
-            }
         });
-        if (api == null) {
-            frame.setAiSuggestionListener(request -> frame.setAiSuggestionResult(request.conversationId(),
-                    new AiDtos.ChatResponse(1L, "Mình đang làm phần JDBC, lát nữa gửi bạn xem nhé.",
-                            "demo-chat-model", 18, 34)));
-            frame.setOnlineUserIds(List.of(2L));
-            boolean[] baoOnline = {true};
-            Timer presenceTimer = new Timer(10_000, event -> {
-                baoOnline[0] = !baoOnline[0];
-                frame.applyPresence(new PresenceChangedEvent(2L,
-                        baoOnline[0] ? PresenceStatus.ONLINE : PresenceStatus.OFFLINE, Instant.now()));
-            });
-            presenceTimer.start();
-            frame.addWindowListener(new WindowAdapter() {
-                @Override public void windowClosed(WindowEvent event) { presenceTimer.stop(); }
-            });
-        } else {
-            frame.setAiSuggestionListener(request -> frame.setAiSuggestionError(request.conversationId(),
+        frame.setAiSuggestionListener(request -> frame.setAiSuggestionError(request.conversationId(),
                     "Gợi ý AI chưa được kết nối với server."));
-            PresenceSocketClient events = api.listenForEvents(update ->
+            frame.setNetworkStatus("Đang kết nối realtime…", false);
+            SocketApiClient events = api.openSocket(event -> {
+                if (event.type() == MessageType.USER_PRESENCE_CHANGED_EVENT) {
+                    PresenceChangedEvent update = ProtocolJson.payload(event.payload(), PresenceChangedEvent.class);
                     SwingUtilities.invokeLater(() -> {
                         if (frame.isDisplayable()) frame.applyPresence(update);
-                    }), message -> SwingUtilities.invokeLater(() -> {
+                    });
+                } else if (event.type() == MessageType.MESSAGE_CREATED_EVENT) {
+                    ChatMessage message = ProtocolJson.payload(event.payload(), ChatMessage.class);
+                    SwingUtilities.invokeLater(() -> {
                         if (!frame.isDisplayable()) return;
                         if (current.get().recordLiveMessage(message)) {
                             refreshLiveMessages(frame, current.get());
@@ -339,7 +284,37 @@ public final class UserClientApp {
                                         return null;
                                     });
                         }
-                    }), () -> syncLiveSnapshot(frame, api, current));
+                    });
+                } else if (event.type() == MessageType.FRIEND_REQUEST_RECEIVED_EVENT
+                        || event.type() == MessageType.FRIEND_REQUEST_UPDATED_EVENT
+                        || event.type() == MessageType.GROUP_MEMBER_ADDED_EVENT
+                        || event.type() == MessageType.GROUP_MEMBER_REMOVED_EVENT) {
+                    CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current));
+                }
+            }, connection -> {
+                SwingUtilities.invokeLater(() -> {
+                    if (frame.isDisplayable()) frame.setNetworkStatus(null, false);
+                });
+                CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current));
+                connection.request(MessageType.FRIEND_LIST_REQUEST, Map.of(),
+                        MessageType.FRIEND_LIST_RESPONSE, FriendListResponse.class)
+                        .whenComplete((friends, error) -> SwingUtilities.invokeLater(() -> {
+                            if (frame.isDisplayable() && error == null) frame.setFriendList(friends);
+                        }));
+            }, () -> SwingUtilities.invokeLater(() -> {
+                if (frame.isDisplayable()) frame.setNetworkStatus(
+                        "Mất kết nối realtime. Ứng dụng sẽ tự thử lại.", true);
+            }), () -> SwingUtilities.invokeLater(() -> {
+                if (!frame.isDisplayable()) return;
+                frame.dispose();
+                showLogin();
+                JOptionPane.showMessageDialog(null, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
+                        "E-Chat", JOptionPane.WARNING_MESSAGE);
+            }));
+            frame.setReconnectListener(() -> {
+                frame.setNetworkStatus("Đang kết nối lại…", false);
+                events.reconnect();
+            });
             Timer presenceTimer = new Timer(15_000, event -> CompletableFuture.supplyAsync(() -> {
                 try {
                     return api.onlineFriendIds();
@@ -356,7 +331,6 @@ public final class UserClientApp {
                     events.close();
                 }
             });
-        }
         refresh(frame, initial);
     }
 

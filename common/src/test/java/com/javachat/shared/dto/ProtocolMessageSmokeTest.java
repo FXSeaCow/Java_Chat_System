@@ -2,6 +2,7 @@ package com.javachat.shared.dto;
 
 import com.javachat.shared.protocol.MessageKind;
 import com.javachat.shared.protocol.MessageType;
+import com.javachat.shared.json.ProtocolJson;
 
 import java.util.UUID;
 
@@ -20,6 +21,20 @@ public final class ProtocolMessageSmokeTest {
 
         require(request.type().getKind() == MessageKind.REQUEST, "Wrong message kind");
         require(!request.toString().contains("super-secret-123"), "Password leaked into log output");
+
+        var decoded = ProtocolJson.decode(ProtocolJson.encode(request));
+        require(decoded.requestId().equals(request.requestId()), "JSON changed request ID");
+        require(ProtocolJson.payload(decoded.payload(), AuthDtos.LoginRequest.class)
+                .password().equals("super-secret-123"), "JSON lost login payload");
+        var dates = new AuthDtos.ProfileUpdateRequest("An", null, null,
+                java.time.LocalDate.of(2004, 3, 12), com.javachat.shared.model.Gender.FEMALE);
+        var dateJson = ProtocolJson.encode(ProtocolMessage.request(
+                MessageType.PROFILE_UPDATE_REQUEST, UUID.randomUUID(), "token", dates));
+        require(dateJson.contains("\"dateOfBirth\":\"2004-03-12\""), "LocalDate is not ISO-8601");
+        require(dateJson.contains("\"timestamp\":\""), "Instant is not serialized");
+        require(ProtocolJson.payload(ProtocolJson.decode(dateJson).payload(),
+                AuthDtos.ProfileUpdateRequest.class).dateOfBirth().equals(java.time.LocalDate.of(2004, 3, 12)),
+                "LocalDate did not round-trip");
 
         var typing = ProtocolMessage.event(
                 MessageType.TYPING_STARTED_EVENT,

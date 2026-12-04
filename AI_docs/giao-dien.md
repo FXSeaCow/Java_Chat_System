@@ -10,8 +10,7 @@ lời mời kết bạn (JC-31), bạn bè online (JC-32) và tài khoản (JC-2
 
 - **Bạn bè:** `FRIEND_LIST_RESPONSE` được đưa vào `MainFrame.setFriendList(...)`
   trên Swing event thread. `setOpenFriendConversationListener(...)` nhận người
-  được chọn khi nhấn **Nhắn tin** hoặc nhấp đúp để mở hội thoại. Demo có hai
-  bạn bè mẫu và hội thoại mẫu.
+  được chọn khi nhấn **Nhắn tin** hoặc nhấp đúp để mở hội thoại.
 - **Lời mời kết bạn:** dùng cùng `FriendListResponse`. Khi có hồ sơ người dùng,
   gọi `setFriendRequestUsers(...)`; nếu không, giao diện hiển thị ID. Listener
   `setRespondFriendRequestListener(...)` nhận quyết định chấp nhận/từ chối.
@@ -20,10 +19,8 @@ lời mời kết bạn (JC-31), bạn bè online (JC-32) và tài khoản (JC-2
   seed ID 1 không có lời mời đang chờ.
 - **Đang online:** truyền ID ban đầu qua `setOnlineUserIds(...)`, rồi chuyển
   event TCP vào `applyPresence(...)` trên Swing event thread. Nút **Nhắn tin**
-  dùng chung listener với trang bạn bè. Demo mô phỏng user ID 2 đổi trạng thái
-  mỗi 10 giây.
+  dùng chung listener với trang bạn bè.
 - **Tài khoản:** truyền người dùng hiện tại qua `setCurrentUser(...)`. Form
   gọi `setProfileUpdateListener(...)`; cập nhật kết quả bằng
   `setProfileUpdateSucceeded(...)` hoặc `setProfileUpdateFailed(...)` trên
-  Swing event thread. Demo lưu trong bộ nhớ; chế độ thật gọi
-  `/api/profile/update`.
+  Swing event thread. Dữ liệu được lưu qua `/api/profile/update`.

@@ -121,10 +121,10 @@ public final class LoginFrame extends JFrame {
                       RegistrationHandler registrationHandler, PasswordResetHandler passwordResetHandler) {
         super("Java Chat - Đăng nhập");
         this.onAuthenticated = Objects.requireNonNull(onAuthenticated);
-        this.loginHandler = loginHandler;
-        this.otpSender = otpSender;
-        this.passwordResetHandler = passwordResetHandler;
-        this.registrationHandler = registrationHandler;
+        this.loginHandler = Objects.requireNonNull(loginHandler);
+        this.otpSender = Objects.requireNonNull(otpSender);
+        this.passwordResetHandler = Objects.requireNonNull(passwordResetHandler);
+        this.registrationHandler = Objects.requireNonNull(registrationHandler);
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         Rectangle usableScreen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         int windowWidth = Math.min(1_040, Math.max(840, (int) (usableScreen.width * 0.88)));
@@ -477,11 +477,6 @@ public final class LoginFrame extends JFrame {
         loginPending = true;
         submitButton.setEnabled(false);
         submitButton.setText("Đang đăng nhập…");
-        if (loginHandler == null) {
-            dispose();
-            onAuthenticated.run();
-            return;
-        }
         CompletableFuture.runAsync(() -> {
             try {
                 loginHandler.login(login, password);
@@ -513,10 +508,6 @@ public final class LoginFrame extends JFrame {
             return;
         }
 
-        if (passwordResetHandler == null) {
-            setStatus("Hãy chạy chế độ live để đặt lại mật khẩu.", true);
-            return;
-        }
         requestPasswordReset(email, null);
     }
 
@@ -578,11 +569,6 @@ public final class LoginFrame extends JFrame {
         fullName = errors.fullName();
         email = errors.email();
 
-        if (registrationHandler == null) {
-            setStatus("Chế độ demo không lưu tài khoản. Hãy chạy server và client live.", true);
-            return;
-        }
-
         registrationPending = true;
         submitButton.setEnabled(false);
         submitButton.setText("Đang gửi mã OTP…");
@@ -611,15 +597,6 @@ public final class LoginFrame extends JFrame {
         String otp = showOtpDialog("Xác minh email", email, errorMessage);
         if (otp == null) finishRegistrationAttempt();
         else verifyRegistration(name, email, password, otp);
-    }
-
-    public static void previewOtp() {
-        LoginFrame owner = new LoginFrame(() -> { }, null, null, null, null);
-        try {
-            owner.showOtpDialog("Xác minh email", "demo@example.com", "");
-        } finally {
-            owner.dispose();
-        }
     }
 
     private String showOtpDialog(String title, String email, String errorMessage) {

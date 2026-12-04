@@ -5,6 +5,7 @@ import com.javachat.server.database.AccountRepository;
 import com.javachat.server.database.AdminRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.net.TcpServer;
+import com.javachat.server.net.ServerMessageRouter;
 import com.javachat.shared.json.Json;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -83,6 +84,7 @@ public final class ServerApp {
             }
         });
         TCP_SERVER = tcpServer;
+        tcpServer.setRequestHandler(new ServerMessageRouter(databaseConfig, tcpServer, PRESENCE::onlineUserIds));
         PRESENCE.setListener((userId, status) -> {
             try {
                 Set<Long> friends = Set.copyOf(new ChatRepository(databaseConfig, userId)
@@ -243,8 +245,10 @@ public final class ServerApp {
                     return;
                 }
                 if ("/api/admin/users/status".equals(path)) {
-                    new AdminRepository(databaseConfig).updateUserStatus(
-                            number(body, "userId"), string(body, "status"));
+                    long userId = number(body, "userId");
+                    String status = string(body, "status");
+                    new AdminRepository(databaseConfig).updateUserStatus(userId, status);
+                    if ("BLOCKED".equals(status)) PRESENCE.offlineUser(userId);
                     respond(exchange, 200, Map.of("ok", true));
                     return;
                 }
@@ -256,9 +260,18 @@ public final class ServerApp {
                     return;
                 }
                 if ("/api/admin/users/update".equals(path)) {
-                    new AdminRepository(databaseConfig).updateUser(
-                            number(body, "userId"), string(body, "displayName"),
-                            string(body, "username"), string(body, "email"));
+                    long userId = number(body, "userId");
+                    String password = optionalText(body, "password");
+                    new AdminRepository(databaseConfig).updateUser(userId, string(body, "displayName"),
+                            string(body, "username"), string(body, "email"), password);
+                    if (password != null) PRESENCE.offlineUser(userId);
+                    respond(exchange, 200, Map.of("ok", true));
+                    return;
+                }
+                if ("/api/admin/users/delete".equals(path)) {
+                    long userId = number(body, "userId");
+                    new AdminRepository(databaseConfig).deleteUser(userId);
+                    PRESENCE.offlineUser(userId);
                     respond(exchange, 200, Map.of("ok", true));
                     return;
                 }

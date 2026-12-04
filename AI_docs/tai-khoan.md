@@ -2,15 +2,15 @@
 
 ## Đăng ký, đăng nhập và phiên
 
-Ở chế độ thật, form đăng ký xác thực email bằng OTP rồi tạo hàng trong
+Form đăng ký xác thực email bằng OTP rồi tạo hàng trong
 `public.users`. Mật khẩu mới được băm bằng BCrypt khi phù hợp, hoặc PBKDF2
 với mật khẩu BCrypt không biểu diễn an toàn. Đăng nhập kiểm tra `public.users`,
 tạo phiên trong `public.auth_sessions` và trả token; mỗi request dùng ID của
-tài khoản đã đăng nhập. Demo không lưu tài khoản.
+tài khoản đã đăng nhập.
 
 **Tài khoản > Đăng xuất** đánh dấu phiên đã đăng xuất và xoá token trên desktop.
 **Tài khoản > Đổi mật khẩu** xác minh mật khẩu cũ, lưu hash mới, kết thúc các
-phiên đang hoạt động rồi yêu cầu đăng nhập lại. Demo không đổi mật khẩu.
+phiên đang hoạt động rồi yêu cầu đăng nhập lại.
 
 Email đặt lại mật khẩu chứa mật khẩu tạm có hiệu lực 30 phút. Mật khẩu cũ vẫn
 có hiệu lực đến lần đăng nhập đầu tiên bằng mật khẩu tạm; lúc đó server thay

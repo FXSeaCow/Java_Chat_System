@@ -1,6 +1,6 @@
 # Java Chat System
 
-Hướng dẫn chạy trên Windows PowerShell. Chạy các lệnh từ thư mục gốc của repository.
+Hướng dẫn chạy trên Windows từ thư mục gốc của repository.
 
 ## Yêu cầu
 
@@ -32,6 +32,42 @@ mvn -pl server exec:java -Dexec.mainClass=com.javachat.server.database.DatabaseC
 
 ## Chạy backend và frontend
 
+### CMD trong VS Code
+
+Trong VS Code, chọn **Terminal → New Terminal**, đổi terminal mặc định sang **Command Prompt (CMD)** và mở terminal tại thư mục gốc của dự án. Tạo `config.properties` nếu chưa có, rồi điền thông tin cơ sở dữ liệu theo mục trên:
+
+```cmd
+copy config.properties.example config.properties
+```
+
+Build một lần trước khi chạy ba ứng dụng:
+
+```cmd
+mvn -q package -DskipTests
+```
+
+Mở ba terminal CMD trong VS Code. Chạy backend ở terminal thứ nhất:
+
+```cmd
+java -cp "server\target\classes;server\target\dependency\*" com.javachat.server.ServerApp
+```
+
+Sau khi backend khởi động, chạy user client ở terminal thứ hai:
+
+```cmd
+java -cp "user-client\target\classes;common\target\classes;user-client\src\main\resources" com.javachat.user.UserClientApp
+```
+
+Chạy admin client ở terminal thứ ba:
+
+```cmd
+java -cp "admin-client\target\classes;common\target\classes" com.javachat.admin.AdminClientApp
+```
+
+Giữ cả ba terminal mở trong lúc sử dụng. Nếu đã có `config.properties`, bỏ qua lệnh `copy` để không ghi đè cấu hình.
+
+### PowerShell
+
 Mở hai cửa sổ PowerShell tại thư mục gốc. Chạy backend trước:
 
 ```powershell
@@ -54,17 +90,6 @@ ví dụ `$env:JAVA_CHAT_API_URL = 'http://127.0.0.1:8081'`.
 mvn -pl admin-client -am package '-DskipTests'
 java -cp 'admin-client/target/classes;common/target/classes' com.javachat.admin.AdminClientApp
 ```
-
-## Chạy giao diện chat demo
-
-Để xem giao diện chat với dữ liệu trong bộ nhớ mà không cần server hoặc cơ sở dữ liệu:
-
-```powershell
-mvn -pl user-client -am package '-DskipTests'
-java -cp 'user-client/target/classes;common/target/classes' com.javachat.user.UserClientApp --demo
-```
-
-Dữ liệu thay đổi trong demo sẽ mất khi đóng ứng dụng.
 
 ## Build
 

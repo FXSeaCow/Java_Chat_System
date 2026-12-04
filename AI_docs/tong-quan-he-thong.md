@@ -22,11 +22,5 @@ file SQL trong `database/migrations/` trước khi chạy server mới.
 
 HTTP API mặc định ở `127.0.0.1:8080`; client dùng `JAVA_CHAT_API_URL` nếu đổi
 cổng. Server đọc và ghi hội thoại, tin nhắn, lời mời kết bạn và nhóm vào
-PostgreSQL. Desktop ở chế độ thật tải snapshot từ server và báo lỗi kết nối nếu
+PostgreSQL. Desktop tải snapshot từ server và báo lỗi kết nối nếu
 server hoặc cơ sở dữ liệu không sẵn sàng.
-
-## Chế độ demo
-
-`user-client` với tham số `--demo` dùng `MockChatStore` trong bộ nhớ, khởi tạo
-từ dữ liệu mẫu tương ứng `database/seed.sql`. Demo không truy vấn Supabase và
-mọi thay đổi biến mất khi đóng ứng dụng. Hướng dẫn chạy nằm trong README gốc.
