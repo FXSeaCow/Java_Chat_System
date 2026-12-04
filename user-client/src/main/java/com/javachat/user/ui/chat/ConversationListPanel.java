@@ -8,30 +8,37 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
 import javax.swing.JPopupMenu;
-import javax.swing.JMenuItem;
+import javax.swing.JScrollBar;
+import javax.swing.JScrollPane;
 import javax.swing.JTextField;
 import javax.swing.ListCellRenderer;
 import javax.swing.ListSelectionModel;
+import javax.swing.ScrollPaneConstants;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.plaf.basic.BasicScrollBarUI;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -49,12 +56,15 @@ public final class ConversationListPanel extends JPanel {
     private static final Color BLUE = ChatTheme.TEAL;
     private static final Color PALE_BLUE = ChatTheme.TEAL_PALE;
     private static final Color BORDER = ChatTheme.BORDER;
+    private static final Color SOFT = new Color(232, 243, 239);
+    private static final Color HOVER = new Color(243, 249, 246);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd/MM");
 
     private final List<ConversationSummary> all = new ArrayList<>();
     private final DefaultListModel<ConversationSummary> model = new DefaultListModel<>();
     private final JList<ConversationSummary> list = new JList<>(model);
+    private final ConversationRenderer renderer = new ConversationRenderer();
     private final JScrollPane scroll = new JScrollPane(list);
     private final JTextField search = new JTextField() {
         @Override
@@ -77,6 +87,7 @@ public final class ConversationListPanel extends JPanel {
     private final JLabel empty = new JLabel("Chưa có hội thoại", SwingConstants.CENTER);
     private final JPanel center = new JPanel(new BorderLayout());
     private final JLabel pendingGroup = new JLabel();
+    private PopupItem unreadItem;
     private boolean unreadOnly;
     private Consumer<ConversationSummary> selectionListener = ignored -> { };
     private Runnable findPeopleListener = () -> { };
@@ -111,22 +122,24 @@ public final class ConversationListPanel extends JPanel {
         actionsButton.setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
         actionsButton.setPreferredSize(new Dimension(36, 36));
         actionsButton.setBorder(BorderFactory.createEmptyBorder());
-        JPopupMenu actions = new JPopupMenu();
-        JMenuItem findPeople = new JMenuItem("Tìm người");
-        JMenuItem createGroup = new JMenuItem("Tạo nhóm chat");
-        JMenuItem manageGroup = new JMenuItem("Quản lý nhóm chat");
-        findPeople.addActionListener(event -> findPeopleListener.run());
-        createGroup.addActionListener(event -> createGroupListener.run());
-        manageGroup.addActionListener(event -> manageGroupListener.run());
-        actions.add(findPeople);
-        actions.add(createGroup);
-        actions.add(manageGroup);
-        actionsButton.addActionListener(event -> actions.show(actionsButton, 0, actionsButton.getHeight()));
+
+        // Rounded popup menu (replaces the default Swing JPopupMenu look).
+        StyledPopup actions = new StyledPopup();
+        actions.add(new PopupItem("Tìm người", () -> findPeopleListener.run()));
+        actions.add(new PopupItem("Tạo nhóm chat", () -> createGroupListener.run()));
+        actions.add(new PopupItem("Quản lý nhóm chat", () -> manageGroupListener.run()));
+        actions.add(new PopupSeparator());
+        unreadItem = new PopupItem("Chỉ hiện chưa đọc", () -> { unreadOnly = !unreadOnly; refresh(); });
+        actions.add(unreadItem);
+        actionsButton.addActionListener(event -> {
+            int x = actionsButton.getWidth() - actions.getPreferredSize().width;
+            actions.show(actionsButton, x, actionsButton.getHeight() + 6);
+        });
         headingRow.add(actionsButton, BorderLayout.EAST);
         top.add(headingRow);
         top.add(Box.createVerticalStrut(18));
 
-        JPanel searchBox = new RoundedPanel(new Color(235, 245, 236), 18);
+        RoundedPanel searchBox = new RoundedPanel(new Color(235, 245, 236), 18);
         searchBox.setLayout(new BorderLayout(10, 0));
         searchBox.setBorder(BorderFactory.createEmptyBorder(0, 13, 0, 13));
         searchBox.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
@@ -137,15 +150,18 @@ public final class ConversationListPanel extends JPanel {
         search.setOpaque(false);
         search.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         search.setForeground(INK);
+        search.setCaretColor(INK);
         search.setToolTipText("Tìm theo tên hoặc nội dung tin nhắn");
         search.addFocusListener(new FocusAdapter() {
             @Override
             public void focusGained(FocusEvent event) {
+                searchBox.setOutline(BLUE);
                 search.repaint();
             }
 
             @Override
             public void focusLost(FocusEvent event) {
+                searchBox.setOutline(null);
                 search.repaint();
             }
         });
@@ -158,24 +174,38 @@ public final class ConversationListPanel extends JPanel {
         recent.setAlignmentX(LEFT_ALIGNMENT);
         top.add(recent);
         pendingGroup.setVisible(false);
+        pendingGroup.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+        pendingGroup.setForeground(BLUE);
         top.add(pendingGroup);
         top.add(Box.createVerticalStrut(5));
-        JMenuItem toggleUnread = new JMenuItem("Chỉ chưa đọc");
-        toggleUnread.addActionListener(event -> { unreadOnly = !unreadOnly; refresh(); });
-        actions.add(toggleUnread);
         add(top, BorderLayout.NORTH);
 
         list.setBackground(ChatTheme.MILK);
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        list.setCellRenderer(new ConversationRenderer());
+        list.setCellRenderer(renderer);
         list.setFixedCellHeight(68);
         list.setBorder(BorderFactory.createEmptyBorder(2, 8, 8, 8));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting()) selectionListener.accept(list.getSelectedValue());
         });
-        scroll.setBorder(null);
+        MouseAdapter hoverTracker = new MouseAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent event) {
+                int index = list.locationToIndex(event.getPoint());
+                Rectangle bounds = index < 0 ? null : list.getCellBounds(index, index);
+                setHover(bounds != null && bounds.contains(event.getPoint()) ? index : -1);
+            }
+
+            @Override
+            public void mouseExited(MouseEvent event) {
+                setHover(-1);
+            }
+        };
+        list.addMouseMotionListener(hoverTracker);
+        list.addMouseListener(hoverTracker);
+        list.setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
         scroll.getViewport().setBackground(ChatTheme.MILK);
-        scroll.getVerticalScrollBar().setUnitIncrement(16);
+        thinScroll(scroll);
         center.setBackground(ChatTheme.MILK);
         center.add(scroll, BorderLayout.CENTER);
         add(center, BorderLayout.CENTER);
@@ -245,9 +275,16 @@ public final class ConversationListPanel extends JPanel {
         }
     }
 
+    private void setHover(int index) {
+        if (renderer.hoverIndex == index) return;
+        renderer.hoverIndex = index;
+        list.repaint();
+    }
+
     private void refresh() {
         String query = search.getText().strip().toLowerCase(Locale.ROOT);
         model.clear();
+        renderer.hoverIndex = -1;
         for (ConversationSummary item : all) {
             if (unreadOnly && item.unreadCount() <= 0) continue;
             if (title(item).toLowerCase(Locale.ROOT).contains(query)
@@ -255,6 +292,7 @@ public final class ConversationListPanel extends JPanel {
         }
         allButton.setActive(!unreadOnly);
         unreadButton.setActive(unreadOnly);
+        if (unreadItem != null) unreadItem.setChecked(unreadOnly);
         center.removeAll();
         if (model.isEmpty()) {
             empty.setText(all.isEmpty() ? "Chưa có hội thoại"
@@ -302,6 +340,161 @@ public final class ConversationListPanel extends JPanel {
             default -> new Color(75, 162, 153);
         };
     }
+
+    private static Graphics2D aa(Graphics graphics) {
+        Graphics2D g = (Graphics2D) graphics.create();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        return g;
+    }
+
+    /** Slim, rounded, track-less vertical scrollbar. */
+    private static void thinScroll(JScrollPane pane) {
+        pane.setBorder(null);
+        pane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        JScrollBar bar = pane.getVerticalScrollBar();
+        bar.setUnitIncrement(16);
+        bar.setOpaque(false);
+        bar.setPreferredSize(new Dimension(9, 0));
+        bar.setUI(new BasicScrollBarUI() {
+            @Override
+            protected void configureScrollBarColors() {
+                super.configureScrollBarColors();
+                thumbColor = new Color(186, 208, 201);
+                trackColor = new Color(0, 0, 0, 0);
+            }
+
+            @Override protected JButton createDecreaseButton(int orientation) { return zero(); }
+            @Override protected JButton createIncreaseButton(int orientation) { return zero(); }
+            @Override protected void paintTrack(Graphics g, JComponent c, Rectangle r) { }
+
+            @Override
+            protected void paintThumb(Graphics graphics, JComponent c, Rectangle r) {
+                if (r.isEmpty() || !scrollbar.isEnabled()) return;
+                Graphics2D g = aa(graphics);
+                g.setColor(thumbColor);
+                g.fillRoundRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4, 8, 8);
+                g.dispose();
+            }
+
+            private JButton zero() {
+                JButton button = new JButton();
+                Dimension none = new Dimension(0, 0);
+                button.setPreferredSize(none);
+                button.setMinimumSize(none);
+                button.setMaximumSize(none);
+                return button;
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Popup menu behind the "+" button
+    // ------------------------------------------------------------------
+
+    private static final class StyledPopup extends JPopupMenu {
+        StyledPopup() {
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            g.setColor(Color.WHITE);
+            g.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18);
+            g.setColor(BORDER);
+            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18);
+            g.dispose();
+        }
+    }
+
+    private static final class PopupItem extends JPanel {
+        private final JLabel label = new JLabel();
+        private boolean hover;
+        private boolean checked;
+
+        PopupItem(String text, Runnable action) {
+            super(new BorderLayout());
+            setOpaque(false);
+            setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+            label.setText(text);
+            label.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+            label.setForeground(INK);
+            label.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 34));
+            add(label, BorderLayout.CENTER);
+            addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseEntered(MouseEvent event) { hover = true; repaint(); }
+
+                @Override
+                public void mouseExited(MouseEvent event) { hover = false; repaint(); }
+
+                @Override
+                public void mouseReleased(MouseEvent event) {
+                    if (!contains(event.getPoint())) return;
+                    Container popup = SwingUtilities.getAncestorOfClass(JPopupMenu.class, PopupItem.this);
+                    if (popup instanceof JPopupMenu menu) menu.setVisible(false);
+                    action.run();
+                }
+            });
+        }
+
+        void setChecked(boolean checked) {
+            this.checked = checked;
+            repaint();
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension size = super.getPreferredSize();
+            return new Dimension(Math.max(size.width, 200), size.height);
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            if (hover) {
+                g.setColor(SOFT);
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
+            }
+            if (checked) {
+                g.setColor(BLUE);
+                g.fillOval(getWidth() - 24, (getHeight() - 8) / 2, 8, 8);
+            }
+            g.dispose();
+            super.paintComponent(graphics);
+        }
+    }
+
+    private static final class PopupSeparator extends JPanel {
+        PopupSeparator() {
+            setOpaque(false);
+            setPreferredSize(new Dimension(1, 11));
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, 11);
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            g.setColor(BORDER);
+            g.drawLine(10, getHeight() / 2, getWidth() - 10, getHeight() / 2);
+            g.dispose();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Shared bits (Avatar is also used by the chat header)
+    // ------------------------------------------------------------------
 
     /** Compact initials avatar shared with the chat header. */
     static final class Avatar extends JPanel {
@@ -354,6 +547,8 @@ public final class ConversationListPanel extends JPanel {
             }
         };
         private boolean selected;
+        private boolean hovered;
+        int hoverIndex = -1;
 
         ConversationRenderer() {
             super(new BorderLayout(12, 0));
@@ -392,6 +587,7 @@ public final class ConversationListPanel extends JPanel {
         public Component getListCellRendererComponent(JList<? extends ConversationSummary> source,
                 ConversationSummary item, int index, boolean selected, boolean focused) {
             this.selected = selected;
+            this.hovered = index == hoverIndex;
             String title = title(item);
             name.setText(clip(title, 23));
             snippet.setText(clip(preview(item), 29));
@@ -410,7 +606,7 @@ public final class ConversationListPanel extends JPanel {
         protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(selected ? PALE_BLUE : ChatTheme.MILK);
+            g.setColor(selected ? PALE_BLUE : hovered ? HOVER : ChatTheme.MILK);
             g.fillRoundRect(0, 2, getWidth(), getHeight() - 4, 18, 18);
             g.dispose();
             super.paintComponent(graphics);
@@ -424,11 +620,17 @@ public final class ConversationListPanel extends JPanel {
     private static final class RoundedPanel extends JPanel {
         private final Color fill;
         private final int radius;
+        private Color outline;
 
         RoundedPanel(Color fill, int radius) {
             this.fill = fill;
             this.radius = radius;
             setOpaque(false);
+        }
+
+        void setOutline(Color outline) {
+            this.outline = outline;
+            repaint();
         }
 
         @Override
@@ -437,6 +639,11 @@ public final class ConversationListPanel extends JPanel {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setColor(fill);
             g.fillRoundRect(0, 0, getWidth(), getHeight(), radius, radius);
+            if (outline != null) {
+                g.setColor(outline);
+                g.setStroke(new BasicStroke(1.5f));
+                g.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, radius, radius);
+            }
             g.dispose();
             super.paintComponent(graphics);
         }

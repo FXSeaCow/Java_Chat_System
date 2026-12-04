@@ -1,83 +1,117 @@
 package com.javachat.user.ui.groups;
 
-import com.javachat.user.ui.chat.ChatTheme;
-
 import com.javachat.shared.dto.GroupDtos.GroupCreateRequest;
 import com.javachat.shared.model.User;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
 /** Form for JC-34. Submits data through a callback and performs no network work. */
 public final class GroupCreatePanel extends JPanel {
-    private static final Color INK = ChatTheme.INK;
-    private static final Color MUTED = ChatTheme.MUTED;
-    private static final Color BLUE = ChatTheme.TEAL;
-    private static final Color BORDER = ChatTheme.BORDER;
-    private final JTextField name = field();
+    private final GroupUi.Field name = new GroupUi.Field("Ví dụ: Java Study Group");
     private final JTextArea description = new JTextArea(3, 20);
+    private final GroupUi.Field search = new GroupUi.Field("Tìm thành viên…");
     private final JPanel memberList = new JPanel();
+    private final JLabel selectedCount = new JLabel("Đã chọn 0");
     private final JLabel validation = new JLabel(" ");
-    private final JButton create = primary("Tạo nhóm");
+    private final GroupUi.Btn create = new GroupUi.Btn("Tạo nhóm", GroupUi.Kind.PRIMARY);
     private final List<MemberChoice> choices = new ArrayList<>();
     private Consumer<GroupCreateRequest> createListener = ignored -> { };
 
     public GroupCreatePanel() {
         super(new BorderLayout());
-        setBackground(new Color(239, 240, 243));
-        setBorder(BorderFactory.createEmptyBorder(34, 50, 34, 50));
-        JPanel card = new JPanel(new BorderLayout(0, 20));
-        card.setBackground(Color.WHITE);
-        card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(28, 34, 28, 34)));
-        card.add(header("Tạo nhóm chat", "Đặt tên nhóm và chọn ít nhất một thành viên."), BorderLayout.NORTH);
+        setBackground(GroupUi.PAGE);
+        setBorder(BorderFactory.createEmptyBorder(24, 28, 24, 28));
 
-        JPanel form = new JPanel();
-        form.setOpaque(false);
-        form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
-        addLabel(form, "Tên nhóm *");
-        name.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
-        form.add(name);
-        form.add(Box.createVerticalStrut(16));
-        addLabel(form, "Mô tả");
-        description.setLineWrap(true); description.setWrapStyleWord(true);
-        description.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
-        description.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
-        JScrollPane descriptionScroll = new JScrollPane(description);
-        descriptionScroll.setBorder(BorderFactory.createLineBorder(BORDER));
-        descriptionScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 82));
-        form.add(descriptionScroll);
-        form.add(Box.createVerticalStrut(20));
-        addLabel(form, "Chọn thành viên");
+        GroupUi.Round card = new GroupUi.Round(new BorderLayout(0, 20), 28, GroupUi.CARD, GroupUi.BORDER);
+        card.setBorder(BorderFactory.createEmptyBorder(28, 32, 28, 32));
+
+        // header
+        JPanel header = new JPanel();
+        header.setOpaque(false);
+        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+        header.add(GroupUi.title("Tạo nhóm chat"));
+        GroupUi.gap(header, 6);
+        header.add(GroupUi.hint("Đặt tên nhóm và chọn ít nhất một thành viên."));
+        card.add(header, BorderLayout.NORTH);
+
+        // name + description + picker header
+        JPanel top = new JPanel();
+        top.setOpaque(false);
+        top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
+        top.add(GroupUi.section("Tên nhóm *"));
+        GroupUi.gap(top, 8);
+        name.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        top.add(GroupUi.left(name));
+        GroupUi.gap(top, 16);
+        top.add(GroupUi.section("Mô tả"));
+        GroupUi.gap(top, 8);
+        top.add(GroupUi.areaBox(description, 84));
+        GroupUi.gap(top, 18);
+
+        JPanel pickerHead = new JPanel(new BorderLayout());
+        pickerHead.setOpaque(false);
+        pickerHead.add(GroupUi.section("Chọn thành viên"), BorderLayout.WEST);
+        selectedCount.setFont(GroupUi.font(Font.PLAIN, 12));
+        selectedCount.setForeground(GroupUi.MUTED);
+        pickerHead.add(selectedCount, BorderLayout.EAST);
+        top.add(GroupUi.left(pickerHead));
+        GroupUi.gap(top, 8);
+        search.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        top.add(GroupUi.left(search));
+        GroupUi.onChange(search, this::applyFilter);
+
+        // member list
+        memberList.setOpaque(false);
         memberList.setLayout(new BoxLayout(memberList, BoxLayout.Y_AXIS));
-        memberList.setBackground(Color.WHITE);
-        JScrollPane members = new JScrollPane(memberList);
-        members.setBorder(BorderFactory.createLineBorder(BORDER));
-        members.setMaximumSize(new Dimension(Integer.MAX_VALUE, 220));
-        members.setPreferredSize(new Dimension(500, 190));
-        form.add(members);
+        JPanel holder = new JPanel(new BorderLayout());
+        holder.setOpaque(false);
+        holder.add(memberList, BorderLayout.NORTH);
+        JScrollPane scroll = new JScrollPane(holder);
+        GroupUi.thinScroll(scroll);
+        GroupUi.Round listBox = new GroupUi.Round(new BorderLayout(), 18, Color.WHITE, GroupUi.BORDER);
+        listBox.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+        listBox.add(scroll, BorderLayout.CENTER);
+        listBox.setPreferredSize(new Dimension(500, 200));
+
+        JPanel form = new JPanel(new BorderLayout(0, 10));
+        form.setOpaque(false);
+        form.add(top, BorderLayout.NORTH);
+        form.add(listBox, BorderLayout.CENTER);
         card.add(form, BorderLayout.CENTER);
 
-        JPanel footer = new JPanel(new BorderLayout());
+        // footer
+        JPanel footer = new JPanel(new BorderLayout(12, 0));
         footer.setOpaque(false);
-        validation.setForeground(new Color(190, 55, 55));
+        validation.setFont(GroupUi.font(Font.PLAIN, 13));
+        validation.setForeground(GroupUi.DANGER);
         create.addActionListener(event -> submit());
         footer.add(validation, BorderLayout.CENTER);
         footer.add(create, BorderLayout.EAST);
         card.add(footer, BorderLayout.SOUTH);
+
         add(card, BorderLayout.CENTER);
+        showEmptyHint();
     }
 
     public void setAvailableMembers(List<User> users) {
-        choices.clear(); memberList.removeAll();
+        choices.clear();
+        memberList.removeAll();
+        search.setText("");
         if (users != null) for (User user : users) {
             MemberChoice choice = new MemberChoice(user);
-            choices.add(choice); memberList.add(choice);
+            choices.add(choice);
+            memberList.add(choice);
         }
-        memberList.revalidate(); memberList.repaint();
+        if (choices.isEmpty()) showEmptyHint();
+        updateCount();
+        memberList.revalidate();
+        memberList.repaint();
     }
 
     public void setCreateListener(Consumer<GroupCreateRequest> listener) {
@@ -85,8 +119,12 @@ public final class GroupCreatePanel extends JPanel {
     }
 
     public void clearForm() {
-        name.setText(""); description.setText(""); validation.setText(" ");
+        name.setText("");
+        description.setText("");
+        search.setText("");
+        validation.setText(" ");
         choices.forEach(choice -> choice.selected.setSelected(false));
+        updateCount();
     }
 
     public void setPending(boolean pending) {
@@ -104,34 +142,80 @@ public final class GroupCreatePanel extends JPanel {
         createListener.accept(new GroupCreateRequest(groupName, description.getText().strip(), null, ids));
     }
 
-    private static JPanel header(String title, String subtitle) {
-        JPanel panel = new JPanel(); panel.setOpaque(false); panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
-        JLabel heading = new JLabel(title); heading.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 26)); heading.setForeground(INK);
-        JLabel hint = new JLabel(subtitle); hint.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14)); hint.setForeground(MUTED);
-        panel.add(heading); panel.add(Box.createVerticalStrut(7)); panel.add(hint); return panel;
+    private void applyFilter() {
+        String query = search.getText().strip().toLowerCase();
+        for (MemberChoice choice : choices) {
+            choice.setVisible(query.isEmpty() || choice.haystack.contains(query));
+        }
+        memberList.revalidate();
+        memberList.repaint();
     }
-    private static void addLabel(JPanel panel, String text) {
-        JLabel label = new JLabel(text); label.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13)); label.setForeground(INK);
-        label.setAlignmentX(LEFT_ALIGNMENT); panel.add(label); panel.add(Box.createVerticalStrut(7));
+
+    private void updateCount() {
+        long count = choices.stream().filter(c -> c.selected.isSelected()).count();
+        selectedCount.setText("Đã chọn " + count);
     }
-    private static JTextField field() {
-        JTextField field = new JTextField(); field.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
-        field.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(9, 12, 9, 12))); return field;
+
+    private void showEmptyHint() {
+        JLabel empty = new JLabel("Chưa có người dùng nào để thêm.");
+        empty.setFont(GroupUi.font(Font.PLAIN, 13));
+        empty.setForeground(GroupUi.MUTED);
+        empty.setBorder(BorderFactory.createEmptyBorder(14, 12, 14, 12));
+        memberList.add(empty);
     }
-    private static JButton primary(String text) {
-        JButton button = new JButton(text); button.setForeground(Color.WHITE); button.setBackground(BLUE);
-        button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13)); button.setFocusPainted(false);
-        button.setBorder(BorderFactory.createEmptyBorder(10, 20, 10, 20)); return button;
-    }
-    private static final class MemberChoice extends JPanel {
-        final User user; final JCheckBox selected = new JCheckBox();
+
+    private final class MemberChoice extends JPanel {
+        final User user;
+        final JCheckBox selected = new JCheckBox();
+        final String haystack;
+
         MemberChoice(User user) {
-            super(new BorderLayout(12, 0)); this.user = user; setBackground(Color.WHITE);
-            setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
-            String display = user.displayName() == null || user.displayName().isBlank() ? user.username() : user.displayName();
-            JLabel text = new JLabel("<html><b>" + display + "</b><br><font color='#71849D'>@" + user.username() + "</font></html>");
-            add(selected, BorderLayout.WEST); add(text, BorderLayout.CENTER);
+            super(new BorderLayout(12, 0));
+            this.user = user;
+            String display = GroupUi.display(user);
+            this.haystack = (display + " " + user.username()).toLowerCase();
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+
+            JLabel nameLabel = new JLabel(display);
+            nameLabel.setFont(GroupUi.font(Font.BOLD, 14));
+            nameLabel.setForeground(GroupUi.INK);
+            JLabel userLabel = new JLabel("@" + user.username());
+            userLabel.setFont(GroupUi.font(Font.PLAIN, 12));
+            userLabel.setForeground(GroupUi.MUTED);
+            JPanel text = new JPanel();
+            text.setOpaque(false);
+            text.setLayout(new BoxLayout(text, BoxLayout.Y_AXIS));
+            text.add(Box.createVerticalGlue());
+            text.add(nameLabel);
+            text.add(Box.createVerticalStrut(2));
+            text.add(userLabel);
+            text.add(Box.createVerticalGlue());
+
+            selected.setOpaque(false);
+            selected.setFocusPainted(false);
+            selected.addChangeListener(event -> { repaint(); updateCount(); });
+
+            add(new GroupUi.Avatar(display, 38), BorderLayout.WEST);
+            add(text, BorderLayout.CENTER);
+            add(selected, BorderLayout.EAST);
+
+            addMouseListener(new MouseAdapter() {
+                @Override public void mouseClicked(MouseEvent e) { selected.setSelected(!selected.isSelected()); }
+            });
+            setAlignmentX(LEFT_ALIGNMENT);
+            setMaximumSize(new Dimension(Integer.MAX_VALUE, getPreferredSize().height));
+        }
+
+        @Override protected void paintComponent(Graphics g) {
+            if (selected.isSelected()) {
+                Graphics2D g2 = GroupUi.aa(g);
+                g2.setColor(GroupUi.SOFT);
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
+                g2.dispose();
+            }
+            super.paintComponent(g);
         }
     }
 }
