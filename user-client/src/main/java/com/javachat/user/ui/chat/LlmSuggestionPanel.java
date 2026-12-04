@@ -1,5 +1,7 @@
 package com.javachat.user.ui.chat;
 
+import com.javachat.user.ui.ActionButton;
+
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -21,16 +23,16 @@ public final class LlmSuggestionPanel extends JPanel {
     private static final Color BORDER = ChatTheme.BORDER;
     private final JLabel status = new JLabel();
     private final JTextArea suggestion = new JTextArea(3, 24);
-    private final JButton generate = new JButton("Tạo gợi ý");
-    private final JButton insert = new JButton("Chèn vào ô nhập");
-    private final JButton close = new JButton("Đóng");
+    private final JButton generate = new ActionButton("Tạo gợi ý", ActionButton.Style.PRIMARY);
+    private final JButton insert = new ActionButton("Chèn vào ô nhập", ActionButton.Style.SECONDARY);
+    private final JButton close = new ActionButton("Đóng", ActionButton.Style.SECONDARY);
     private Runnable generateAction = () -> { };
     private Runnable insertAction = () -> { };
     private Runnable closeAction = () -> { };
 
     public LlmSuggestionPanel() {
         super(new BorderLayout(0, 10));
-        setBackground(new Color(244, 247, 251));
+        setBackground(ChatTheme.TEAL_PALE);
         setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(1, 0, 0, 0, BORDER),
                 BorderFactory.createEmptyBorder(14, 20, 14, 20)));
@@ -57,7 +59,7 @@ public final class LlmSuggestionPanel extends JPanel {
         suggestion.setWrapStyleWord(true);
         suggestion.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         suggestion.setForeground(INK);
-        suggestion.setBackground(Color.WHITE);
+        suggestion.setBackground(ChatTheme.MILK);
         suggestion.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
         JScrollPane suggestionScroll = new JScrollPane(suggestion);
         suggestionScroll.setBorder(BorderFactory.createLineBorder(BORDER));

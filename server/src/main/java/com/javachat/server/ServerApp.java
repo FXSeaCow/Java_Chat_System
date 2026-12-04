@@ -280,6 +280,14 @@ public final class ServerApp {
                             optionalText(body, "gender"));
                     respond(exchange, 200, Map.of("ok", true));
                 }
+                case "/api/conversations/direct" -> {
+                    long id = repository.openDirect(number(body, "userId"));
+                    respond(exchange, 200, Map.of("id", id));
+                }
+                case "/api/reports/spam" -> {
+                    repository.reportSpam(number(body, "messageId"), optionalText(body, "details"));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
                 case "/api/messages" -> {
                     long conversationId = number(body, "conversationId");
                     var sent = repository.sendMessage(conversationId,

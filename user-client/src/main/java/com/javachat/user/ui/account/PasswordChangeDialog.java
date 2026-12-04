@@ -1,5 +1,7 @@
 package com.javachat.user.ui.account;
 
+import com.javachat.user.ui.ActionButton;
+
 import com.javachat.shared.dto.AuthDtos.ChangePasswordRequest;
 import com.javachat.user.ui.chat.ChatTheme;
 
@@ -36,8 +38,8 @@ final class PasswordChangeDialog extends JDialog {
     private final JPasswordField confirmation = passwordField();
     private final JCheckBox reveal = new JCheckBox("Hiện mật khẩu");
     private final JLabel error = new JLabel(" ");
-    private final AccountButton cancel = new AccountButton("Hủy", AccountButton.Style.SECONDARY);
-    private final AccountButton submit = new AccountButton("Cập nhật mật khẩu", AccountButton.Style.PRIMARY);
+    private final ActionButton cancel = new ActionButton("Hủy", ActionButton.Style.SECONDARY);
+    private final ActionButton submit = new ActionButton("Cập nhật mật khẩu", ActionButton.Style.PRIMARY);
     private final JButton close = new JButton("×");
     private final Consumer<ChangePasswordRequest> listener;
     private boolean pending;

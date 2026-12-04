@@ -1,5 +1,7 @@
 package com.javachat.user.ui.friends;
 
+import com.javachat.user.ui.ActionButton;
+
 import com.javachat.user.ui.chat.ChatTheme;
 
 import com.javachat.shared.dto.FriendDtos.FriendListResponse;
@@ -64,7 +66,7 @@ public final class FriendListPanel extends JPanel {
     private final JLabel count = new JLabel();
     private final JLabel empty = new JLabel("Chưa có bạn bè", SwingConstants.CENTER);
     private final JPanel results = new JPanel(new BorderLayout());
-    private final JButton message = new JButton("Nhắn tin");
+    private final JButton message = new ActionButton("Nhắn tin", ActionButton.Style.PRIMARY);
     private Consumer<User> openConversation = ignored -> { };
     private boolean canOpenConversation;
 
@@ -92,7 +94,7 @@ public final class FriendListPanel extends JPanel {
         search.setAlignmentX(LEFT_ALIGNMENT);
         search.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         search.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(232, 236, 242)),
+                BorderFactory.createLineBorder(ChatTheme.BORDER, 1, true),
                 BorderFactory.createEmptyBorder(8, 12, 8, 12)));
         search.putClientProperty("JTextField.placeholderText", "Tìm theo tên hoặc username");
         search.setToolTipText("Tìm theo tên hoặc username");
@@ -102,7 +104,7 @@ public final class FriendListPanel extends JPanel {
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         list.setCellRenderer(new FriendRenderer());
         list.setFixedCellHeight(72);
-        list.setBackground(Color.WHITE);
+        list.setBackground(ChatTheme.MILK);
         list.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting()) updateMessageButton();
@@ -116,16 +118,13 @@ public final class FriendListPanel extends JPanel {
         });
         scroll.setBorder(null);
         scroll.getVerticalScrollBar().setUnitIncrement(16);
-        results.setBackground(Color.WHITE);
-        results.setBorder(BorderFactory.createLineBorder(new Color(226, 235, 245)));
+        results.setBackground(ChatTheme.MILK);
+        results.setBorder(BorderFactory.createLineBorder(ChatTheme.BORDER, 1, true));
         results.add(scroll, BorderLayout.CENTER);
         add(results, BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
         actions.setOpaque(false);
-        message.setBackground(BLUE);
-        message.setForeground(Color.WHITE);
-        message.setFocusPainted(false);
         message.setEnabled(false);
         message.addActionListener(event -> openSelectedFriend());
         actions.add(message);
@@ -218,7 +217,7 @@ public final class FriendListPanel extends JPanel {
             setBorder(BorderFactory.createEmptyBorder(10, 15, 10, 15));
             avatar.setPreferredSize(new Dimension(42, 42));
             avatar.setOpaque(true);
-            avatar.setBackground(new Color(219, 234, 252));
+            avatar.setBackground(ChatTheme.TEAL_PALE);
             avatar.setForeground(BLUE);
             avatar.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
             add(avatar, BorderLayout.WEST);
@@ -248,7 +247,7 @@ public final class FriendListPanel extends JPanel {
         protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(selected ? new Color(237, 247, 255) : Color.WHITE);
+            g.setColor(selected ? ChatTheme.TEAL_PALE : ChatTheme.MILK);
             g.fillRoundRect(0, 2, getWidth(), getHeight() - 4, 14, 14);
             g.dispose();
             super.paintComponent(graphics);

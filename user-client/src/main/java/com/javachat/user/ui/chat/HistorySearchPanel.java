@@ -49,12 +49,12 @@ final class HistorySearchPanel extends JPanel {
 
     HistorySearchPanel() {
         super(new BorderLayout());
-        setBackground(Color.WHITE);
+        setBackground(ChatTheme.MILK);
         setPreferredSize(new Dimension(310, 600));
         setBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, BORDER));
 
         JPanel top = new JPanel();
-        top.setBackground(Color.WHITE);
+        top.setBackground(ChatTheme.MILK);
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
         top.setBorder(BorderFactory.createEmptyBorder(20, 18, 14, 18));
         JPanel heading = new JPanel(new BorderLayout());
@@ -98,11 +98,11 @@ final class HistorySearchPanel extends JPanel {
         add(top, BorderLayout.NORTH);
 
         results.setLayout(new BoxLayout(results, BoxLayout.Y_AXIS));
-        results.setBackground(Color.WHITE);
+        results.setBackground(ChatTheme.MILK);
         results.setBorder(BorderFactory.createEmptyBorder(0, 10, 14, 10));
         JScrollPane scroll = new JScrollPane(results);
         scroll.setBorder(null);
-        scroll.getViewport().setBackground(Color.WHITE);
+        scroll.getViewport().setBackground(ChatTheme.MILK);
         scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.getVerticalScrollBar().setUnitIncrement(16);
         add(scroll, BorderLayout.CENTER);
@@ -180,7 +180,7 @@ final class HistorySearchPanel extends JPanel {
     private JButton resultButton(ChatMessage message) {
         JButton button = new JButton();
         button.setLayout(new BorderLayout(0, 6));
-        button.setBackground(new Color(247, 250, 254));
+        button.setBackground(ChatTheme.TEAL_PALE);
         button.setOpaque(true);
         button.setContentAreaFilled(false);
         button.setFocusPainted(false);

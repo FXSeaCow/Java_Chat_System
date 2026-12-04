@@ -1,5 +1,7 @@
 package com.javachat.user.ui.account;
 
+import com.javachat.user.ui.ActionButton;
+
 import com.javachat.shared.dto.AuthDtos.ProfileUpdateRequest;
 import com.javachat.shared.dto.AuthDtos.ChangePasswordRequest;
 import com.javachat.shared.model.Gender;
@@ -79,7 +81,7 @@ public final class ProfilePanel extends JPanel {
     private final JButton reset = secondary("Hoàn tác");
     private final JButton save = primary("Lưu thay đổi");
     private final JButton changePassword = secondary("Đổi mật khẩu");
-    private final JButton logout = new AccountButton("Đăng xuất", AccountButton.Style.DANGER);
+    private final JButton logout = new ActionButton("Đăng xuất", ActionButton.Style.DANGER);
     private Consumer<ProfileUpdateRequest> updateListener = ignored -> { };
     private Consumer<ChangePasswordRequest> passwordChangeListener = ignored -> { };
     private Runnable logoutListener = () -> { };
@@ -494,11 +496,11 @@ public final class ProfilePanel extends JPanel {
     }
 
     private static JButton primary(String text) {
-        return new AccountButton(text, AccountButton.Style.PRIMARY);
+    return new ActionButton(text, ActionButton.Style.PRIMARY);
     }
 
     private static JButton secondary(String text) {
-        return new AccountButton(text, AccountButton.Style.SECONDARY);
+    return new ActionButton(text, ActionButton.Style.SECONDARY);
     }
 
     private enum GenderChoice {

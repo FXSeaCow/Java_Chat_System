@@ -168,6 +168,51 @@ public final class UserClientApp {
                 frame.setGroupMembers(current.get().groupMembers(id)));
         frame.setOpenFriendConversationListener(friend ->
                 frame.openConversation(current.get().directConversationWith(friend.id())));
+        if (api != null) frame.setPeopleSearchListener(query -> {
+            if (query.isBlank()) return;
+            CompletableFuture.supplyAsync(() -> {
+                try {
+                    return MockChatStore.fromSnapshot(api.snapshot()).people();
+                } catch (java.io.IOException error) {
+                    throw new CompletionException(error);
+                }
+            }).whenComplete((people, error) -> SwingUtilities.invokeLater(() -> {
+                if (!frame.isDisplayable()) return;
+                if (error != null) showError(frame, "Không tải được kết quả tìm người.", error);
+                else {
+                    frame.setPeople(people);
+                    frame.setGroupCandidates(people);
+                }
+            }));
+        });
+        frame.setPeopleChatListener(user -> {
+            if (api == null) {
+                var conversation = current.get().openDirect(user.id());
+                refresh(frame, current.get());
+                frame.openConversation(conversation);
+            } else runRemote(frame, api, current, () -> {
+                var result = api.post("/api/conversations/direct", Map.of("userId", user.id()));
+                return ((Number) result.get("id")).longValue();
+            });
+        });
+        frame.setReportSpamListener((messageId, details) -> {
+            if (api == null) {
+                current.get().reportSpam(messageId, details);
+                javax.swing.JOptionPane.showMessageDialog(frame, "Đã ghi nhận báo cáo trong demo.");
+                return;
+            }
+            CompletableFuture.runAsync(() -> {
+                try {
+                    api.post("/api/reports/spam", Map.of("messageId", messageId, "details", details));
+                } catch (java.io.IOException error) {
+                    throw new CompletionException(error);
+                }
+            }).whenComplete((ignored, error) -> SwingUtilities.invokeLater(() -> {
+                if (!frame.isDisplayable()) return;
+                if (error != null) showError(frame, "Không gửi được báo cáo spam.", error);
+                else javax.swing.JOptionPane.showMessageDialog(frame, "Đã gửi báo cáo spam.");
+            }));
+        });
         frame.setOpenConversationListener(item -> frame.setMessages(item.conversation().id(),
                 current.get().messages(item.conversation().id())));
 

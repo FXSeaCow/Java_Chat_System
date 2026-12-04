@@ -1,4 +1,4 @@
-package com.javachat.user.ui.account;
+package com.javachat.user.ui;
 
 import com.javachat.user.ui.chat.ChatTheme;
 
@@ -14,13 +14,13 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.geom.RoundRectangle2D;
 
-/** Consistent rounded action button for account and security controls. */
-final class AccountButton extends JButton {
-    enum Style { PRIMARY, SECONDARY, DANGER }
+/** Rounded action button for desktop forms and list screens. */
+public final class ActionButton extends JButton {
+    public enum Style { PRIMARY, SECONDARY, DANGER, TAB }
 
     private final Style style;
 
-    AccountButton(String label, Style style) {
+    public ActionButton(String label, Style style) {
         super(label);
         this.style = style;
         setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
@@ -47,6 +47,10 @@ final class AccountButton extends JButton {
             background = new Color(239, 240, 236);
             foreground = new Color(151, 157, 153);
             outline = new Color(226, 229, 224);
+        } else if (style == Style.TAB && isSelected()) {
+            background = ChatTheme.TEAL_PALE;
+            foreground = ChatTheme.TEAL_DARK;
+            outline = ChatTheme.TEAL;
         } else if (style == Style.PRIMARY) {
             background = getModel().isPressed() ? new Color(19, 101, 99)
                     : getModel().isRollover() ? ChatTheme.TEAL_DARK : ChatTheme.TEAL;
