@@ -48,6 +48,14 @@ final class AdminData {
         return value == null ? "—" : formatTime(String.valueOf(value));
     }
 
+    static Object sortableTime(Map<String, Object> row, String key) {
+        Object value = row.get(key);
+        if (value == null) return new TimeCell(null, "—");
+        String raw = String.valueOf(value);
+        try { return new TimeCell(Instant.parse(raw), formatTime(raw)); }
+        catch (RuntimeException error) { return new TimeCell(null, raw); }
+    }
+
     static String formatTime(String value) {
         try { return TIME.format(Instant.parse(value).atZone(LOCAL)); }
         catch (RuntimeException error) { return value; }
@@ -67,6 +75,14 @@ final class AdminData {
 
     static Object[][] table(List<Map<String, Object>> source, java.util.function.Function<Map<String, Object>, Object[]> mapper) {
         return source.stream().map(mapper).toArray(Object[][]::new);
+    }
+
+    private record TimeCell(Instant instant, String label) implements Comparable<TimeCell> {
+        @Override public int compareTo(TimeCell other) {
+            if (instant == null) return other.instant == null ? label.compareToIgnoreCase(other.label) : -1;
+            return other.instant == null ? 1 : instant.compareTo(other.instant);
+        }
+        @Override public String toString() { return label; }
     }
 
     static void bindDateFilter(JTextField search, JComboBox<String> period, TableRowSorter<?> sorter,

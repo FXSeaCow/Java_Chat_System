@@ -1,12 +1,14 @@
 package com.javachat.admin.ui;
 
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.table.TableRowSorter;
+import javax.swing.RowSorter;
 import java.awt.BorderLayout;
 import java.awt.FlowLayout;
 import java.util.List;
@@ -18,9 +20,9 @@ final class GroupListPanel extends JPanel {
         JTable table = AdminTheme.table(AdminData.table(groups, row -> new Object[] {
                 AdminData.text(row, "name"), AdminData.text(row, "owner_name"),
                 AdminData.number(row, "member_count"), AdminData.number(row, "message_count"),
-                AdminData.time(row, "updated_at"), AdminData.text(row, "description")
-        }), new Object[] {"Tên nhóm", "Chủ nhóm", "Thành viên", "Tin nhắn", "Hoạt động cuối", "Mô tả"});
-        AdminTheme.columnWidths(table, 250, 170, 100, 95, 175, 210);
+                AdminData.sortableTime(row, "created_at"), AdminData.sortableTime(row, "updated_at")
+        }), new Object[] {"Tên nhóm", "Chủ nhóm", "Thành viên", "Tin nhắn", "Ngày tạo", "Hoạt động cuối"});
+        AdminTheme.columnWidths(table, 240, 165, 95, 90, 160, 165);
         TableRowSorter<?> sorter = new TableRowSorter<>(table.getModel());
         table.setRowSorter(sorter);
 
@@ -34,9 +36,21 @@ final class GroupListPanel extends JPanel {
         toolbar.add(search, BorderLayout.WEST);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setOpaque(false);
+        JComboBox<String> order = new JComboBox<>(new String[] {
+                "Mới tạo trước", "Cũ tạo trước", "Tên A–Z", "Tên Z–A"
+        });
+        AdminTheme.styleComboBox(order);
+        order.addActionListener(event -> sorter.setSortKeys(List.of(switch (order.getSelectedIndex()) {
+            case 1 -> new RowSorter.SortKey(4, javax.swing.SortOrder.ASCENDING);
+            case 2 -> new RowSorter.SortKey(0, javax.swing.SortOrder.ASCENDING);
+            case 3 -> new RowSorter.SortKey(0, javax.swing.SortOrder.DESCENDING);
+            default -> new RowSorter.SortKey(4, javax.swing.SortOrder.DESCENDING);
+        })));
+        order.setSelectedIndex(0);
+        actions.add(order);
         actions.add(AdminTheme.countBadge(groups.size() + " nhóm", AdminTheme.PRIMARY));
         JButton details = AdminTheme.button("Xem chi tiết", false);
-        details.addActionListener(event -> showSelection(table));
+        details.addActionListener(event -> showSelection(table, groups));
         actions.add(details);
         toolbar.add(actions, BorderLayout.EAST);
         surface.add(toolbar, BorderLayout.NORTH);
@@ -45,15 +59,19 @@ final class GroupListPanel extends JPanel {
         add(AdminTheme.page("Danh sách nhóm chat", "Kiểm tra quy mô, chủ sở hữu và mức độ hoạt động của nhóm.", surface));
     }
 
-    private void showSelection(JTable table) {
+    private void showSelection(JTable table, List<Map<String, Object>> groups) {
         int row = table.getSelectedRow();
         if (row < 0) {
             JOptionPane.showMessageDialog(this, "Hãy chọn một nhóm trong danh sách.", "Chưa chọn nhóm", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
+        Map<String, Object> group = groups.get(table.convertRowIndexToModel(row));
         JOptionPane.showMessageDialog(this,
-                "Nhóm: " + table.getValueAt(row, 0) + "\nChủ nhóm: " + table.getValueAt(row, 1)
-                        + "\nThành viên: " + table.getValueAt(row, 2),
+                "Nhóm: " + AdminData.text(group, "name")
+                        + "\nChủ nhóm: " + AdminData.text(group, "owner_name")
+                        + "\nNgày tạo: " + AdminData.time(group, "created_at")
+                        + "\nMô tả: " + AdminData.text(group, "description")
+                        + "\n\nThành viên và quản trị viên:\n" + AdminData.text(group, "member_details"),
                 "Chi tiết nhóm", JOptionPane.INFORMATION_MESSAGE);
     }
 }

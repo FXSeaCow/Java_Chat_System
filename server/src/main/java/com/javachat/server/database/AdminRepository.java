@@ -23,8 +23,19 @@ public final class AdminRepository {
             connection.setReadOnly(true);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("loginHistory", rows(connection, """
-                    SELECT s.id, u.display_name, u.email, COALESCE(s.device_info, 'Không rõ') AS device_info,
+                    SELECT s.id, u.id AS user_id, u.display_name, u.username, u.email,
+                           COALESCE(s.device_info, 'Không rõ') AS device_info,
                            COALESCE(s.ip_address, '—') AS ip_address, s.logged_in_at,
+                           COALESCE((
+                               SELECT string_agg(friend.display_name || ' (@' || friend.username || ')', ', '
+                                                 ORDER BY lower(friend.display_name), friend.id)
+                               FROM public.friendships f
+                               JOIN public.users friend ON friend.id = CASE
+                                   WHEN f.requester_id = u.id THEN f.addressee_id ELSE f.requester_id END
+                               WHERE f.status = 'ACCEPTED'
+                                 AND (f.requester_id = u.id OR f.addressee_id = u.id)
+                                 AND friend.status <> 'DELETED'
+                           ), 'Chưa có bạn bè') AS friends,
                            CASE WHEN s.logged_out_at IS NOT NULL THEN 'Đã đăng xuất'
                                 WHEN s.expires_at <= CURRENT_TIMESTAMP THEN 'Hết hạn'
                                 ELSE 'Đang hoạt động' END AS session_status
@@ -35,18 +46,27 @@ public final class AdminRepository {
                     SELECT g.conversation_id AS id, g.name, u.display_name AS owner_name,
                            COUNT(DISTINCT cm.user_id) FILTER (WHERE cm.left_at IS NULL) AS member_count,
                            COUNT(DISTINCT m.id) AS message_count, c.updated_at,
-                           g.description
+                           g.created_at, g.description,
+                           COALESCE(string_agg(DISTINCT member.display_name || ' (@' || member.username || ') [' ||
+                               CASE cm.member_role WHEN 'OWNER' THEN 'Chủ nhóm'
+                                   WHEN 'ADMIN' THEN 'Quản trị viên' ELSE 'Thành viên' END || ']'
+                               , E'\n'), 'Không có thành viên') AS member_details
                     FROM public.group_details g
                     JOIN public.conversations c ON c.id = g.conversation_id
                     JOIN public.users u ON u.id = g.owner_id
                     LEFT JOIN public.conversation_members cm ON cm.conversation_id = g.conversation_id
+                    LEFT JOIN public.users member ON member.id = cm.user_id
                     LEFT JOIN public.messages m ON m.conversation_id = g.conversation_id
-                    GROUP BY g.conversation_id, g.name, u.display_name, c.updated_at, g.description
+                    GROUP BY g.conversation_id, g.name, u.display_name, c.updated_at, g.created_at, g.description
                     ORDER BY c.updated_at DESC LIMIT 500
                     """));
             data.put("reports", rows(connection, """
-                    SELECT r.id, reporter.display_name AS reporter_name, r.reason, r.details,
+                    SELECT r.id, reporter.display_name AS reporter_name, reporter.username AS reporter_username,
+                           r.reason, r.details, target.id AS target_user_id,
+                           target.username AS target_username, target.status AS target_status,
                            COALESCE(target.display_name, 'Tin nhắn #' || r.message_id) AS target_name,
+                           (SELECT MAX(s.logged_in_at) FROM public.auth_sessions s
+                            WHERE s.user_id = target.id) AS target_last_login,
                            r.created_at, r.status
                     FROM public.reports r
                     JOIN public.users reporter ON reporter.id = r.reporter_id

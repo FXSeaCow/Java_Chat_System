@@ -5,6 +5,9 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.JTableHeader;
 import javax.swing.table.TableColumn;
+import javax.swing.plaf.basic.BasicComboBoxUI;
+import javax.swing.plaf.basic.BasicScrollBarUI;
+import javax.swing.plaf.basic.BasicArrowButton;
 import java.awt.*;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
@@ -28,6 +31,17 @@ public final class AdminTheme {
     public static final Font MEDIUM = new Font(Font.SANS_SERIF, Font.BOLD, 14);
 
     private AdminTheme() { }
+
+    public static void installDefaults() {
+        UIManager.put("Label.font", BODY);
+        UIManager.put("Label.foreground", TEXT);
+        UIManager.put("Panel.background", SURFACE);
+        UIManager.put("OptionPane.background", SURFACE);
+        UIManager.put("OptionPane.messageForeground", TEXT);
+        UIManager.put("Button.font", MEDIUM);
+        UIManager.put("TextField.selectionBackground", PRIMARY_SOFT);
+        UIManager.put("PasswordField.selectionBackground", PRIMARY_SOFT);
+    }
 
     public static JPanel page(String title, String subtitle, JComponent content) {
         JPanel page = new JPanel(new BorderLayout(0, 22));
@@ -79,6 +93,25 @@ public final class AdminTheme {
     }
 
     public static void styleComboBox(JComboBox<?> combo) {
+        combo.setUI(new BasicComboBoxUI() {
+            @Override protected JButton createArrowButton() {
+                JButton arrow = new BasicArrowButton(SwingConstants.SOUTH, Color.WHITE,
+                        Color.WHITE, PRIMARY_DARK, Color.WHITE);
+                arrow.setBorder(BorderFactory.createEmptyBorder());
+                return arrow;
+            }
+        });
+        combo.setRenderer(new DefaultListCellRenderer() {
+            @Override public Component getListCellRendererComponent(JList<?> list, Object value,
+                    int index, boolean selected, boolean focused) {
+                super.getListCellRendererComponent(list, value, index, selected, focused);
+                setFont(BODY);
+                setForeground(TEXT);
+                setBackground(selected && index >= 0 ? PRIMARY_SOFT : Color.WHITE);
+                setBorder(new EmptyBorder(5, 10, 5, 10));
+                return this;
+            }
+        });
         combo.setFont(BODY);
         combo.setForeground(TEXT);
         combo.setBackground(Color.WHITE);
@@ -117,8 +150,36 @@ public final class AdminTheme {
         header.setForeground(TEXT);
         header.setBackground(BACKGROUND);
         header.setPreferredSize(new Dimension(10, 42));
-        DefaultTableCellRenderer renderer = new DefaultTableCellRenderer();
-        renderer.setBorder(new EmptyBorder(0, 12, 0, 12));
+        header.setDefaultRenderer(new DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable source, Object value,
+                    boolean selected, boolean focused, int row, int column) {
+                super.getTableCellRendererComponent(source, value, false, false, row, column);
+                setFont(MEDIUM);
+                setForeground(TEXT);
+                setBackground(BACKGROUND);
+                setBorder(BorderFactory.createCompoundBorder(
+                        BorderFactory.createMatteBorder(0, 0, 1, 0, BORDER), new EmptyBorder(0, 12, 0, 8)));
+                setIcon(null);
+                if (source.getRowSorter() != null) {
+                    for (RowSorter.SortKey key : source.getRowSorter().getSortKeys()) {
+                        if (key.getColumn() == source.convertColumnIndexToModel(column)) {
+                            setIcon(UIManager.getIcon(key.getSortOrder() == SortOrder.ASCENDING
+                                    ? "Table.ascendingSortIcon" : "Table.descendingSortIcon"));
+                            break;
+                        }
+                    }
+                }
+                return this;
+            }
+        });
+        DefaultTableCellRenderer renderer = new DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable source, Object value,
+                    boolean selected, boolean focused, int row, int column) {
+                super.getTableCellRendererComponent(source, value, selected, focused, row, column);
+                setBorder(new EmptyBorder(0, 12, 0, 10));
+                return this;
+            }
+        };
         table.setDefaultRenderer(Object.class, renderer);
         DefaultTableCellRenderer numberRenderer = new DefaultTableCellRenderer();
         numberRenderer.setHorizontalAlignment(SwingConstants.RIGHT);
@@ -153,6 +214,8 @@ public final class AdminTheme {
 
     public static JScrollPane scroll(JTable table) {
         JScrollPane scroll = new JScrollPane(table);
+        styleScrollBar(scroll.getVerticalScrollBar());
+        styleScrollBar(scroll.getHorizontalScrollBar());
         scroll.setColumnHeaderView(table.getTableHeader());
         scroll.setBorder(BorderFactory.createLineBorder(BORDER));
         scroll.getViewport().setBackground(SURFACE);
@@ -177,6 +240,36 @@ public final class AdminTheme {
             }
         });
         return scroll;
+    }
+
+    private static void styleScrollBar(JScrollBar bar) {
+        bar.setPreferredSize(new Dimension(12, 12));
+        bar.setUnitIncrement(24);
+        bar.setUI(new BasicScrollBarUI() {
+            @Override protected JButton createDecreaseButton(int orientation) { return hiddenButton(); }
+            @Override protected JButton createIncreaseButton(int orientation) { return hiddenButton(); }
+
+            private JButton hiddenButton() {
+                JButton button = new JButton();
+                button.setPreferredSize(new Dimension(0, 0));
+                button.setFocusable(false);
+                return button;
+            }
+
+            @Override protected void paintTrack(Graphics graphics, JComponent component, Rectangle bounds) {
+                graphics.setColor(BACKGROUND);
+                graphics.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+            }
+
+            @Override protected void paintThumb(Graphics graphics, JComponent component, Rectangle bounds) {
+                if (bounds.width <= 4 || bounds.height <= 4 || !component.isEnabled()) return;
+                Graphics2D g = (Graphics2D) graphics.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(isDragging || isThumbRollover() ? PRIMARY_DARK : MUTED);
+                g.fillRoundRect(bounds.x + 2, bounds.y + 2, bounds.width - 4, bounds.height - 4, 8, 8);
+                g.dispose();
+            }
+        });
     }
 
     public static JLabel countBadge(String text, Color color) {
