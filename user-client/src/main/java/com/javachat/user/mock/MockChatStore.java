@@ -182,10 +182,33 @@ public final class MockChatStore {
     }
 
     public List<User> people() {
+        var blocked = friendships.stream().filter(this::isMine)
+                .filter(friendship -> friendship.status() == FriendshipStatus.BLOCKED)
+                .map(this::otherUserId).collect(java.util.stream.Collectors.toSet());
         return users.values().stream()
                 .filter(user -> user.id() != currentUserId && user.role() == UserRole.USER
-                        && user.status() == UserStatus.ACTIVE)
+                        && user.status() == UserStatus.ACTIVE && !blocked.contains(user.id()))
                 .toList();
+    }
+
+    public ConversationSummary openDirect(long userId) {
+        if (people().stream().noneMatch(user -> user.id() == userId))
+            throw new IllegalArgumentException("User unavailable");
+        createDirectConversation(userId);
+        return directConversationWith(userId);
+    }
+
+    private final Map<Long, String> spamReports = new HashMap<>();
+
+    public void reportSpam(long messageId, String details) {
+        boolean eligible = messages.values().stream().flatMap(List::stream)
+                .anyMatch(message -> message.id() == messageId && message.senderId() != null
+                        && message.senderId() != currentUserId
+                        && message.messageType() != ChatMessageType.SYSTEM
+                        && message.status() != ChatMessageStatus.DELETED
+                        && activeMember(message.conversationId(), currentUserId) != null);
+        if (!eligible || details.length() > 1000) throw new IllegalArgumentException("Invalid report");
+        spamReports.putIfAbsent(messageId, details);
     }
 
     public List<User> allUsers() {

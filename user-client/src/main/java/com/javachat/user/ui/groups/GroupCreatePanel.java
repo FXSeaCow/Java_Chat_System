@@ -100,18 +100,19 @@ public final class GroupCreatePanel extends JPanel {
     }
 
     public void setAvailableMembers(List<User> users) {
+        var selectedIds = choices.stream().filter(choice -> choice.selected.isSelected())
+                .map(choice -> choice.user.id()).collect(java.util.stream.Collectors.toSet());
         choices.clear();
         memberList.removeAll();
-        search.setText("");
         if (users != null) for (User user : users) {
             MemberChoice choice = new MemberChoice(user);
+            choice.selected.setSelected(selectedIds.contains(user.id()));
             choices.add(choice);
             memberList.add(choice);
         }
         if (choices.isEmpty()) showEmptyHint();
         updateCount();
-        memberList.revalidate();
-        memberList.repaint();
+        applyFilter();
     }
 
     public void setCreateListener(Consumer<GroupCreateRequest> listener) {
@@ -130,6 +131,13 @@ public final class GroupCreatePanel extends JPanel {
     public void setPending(boolean pending) {
         create.setEnabled(!pending);
         create.setText(pending ? "Đang tạo nhóm…" : "Tạo nhóm");
+    }
+
+    public void preselectMember(long userId) {
+        clearForm();
+        choices.forEach(choice -> choice.selected.setSelected(choice.user.id() == userId));
+        updateCount();
+        name.requestFocusInWindow();
     }
 
     private void submit() {

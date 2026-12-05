@@ -8,6 +8,7 @@ import com.javachat.shared.model.ChatMessageStatus;
 import com.javachat.shared.model.ChatMessageType;
 import com.javachat.shared.model.ConversationType;
 import com.javachat.shared.model.MessageAttachment;
+import com.javachat.user.ui.ActionButton;
 
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
@@ -15,6 +16,7 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
@@ -30,9 +32,11 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.plaf.basic.BasicScrollBarUI;
 import java.awt.BasicStroke;
+import java.awt.Dialog;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Container;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
@@ -100,6 +104,11 @@ public final class ChatPanel extends JPanel {
     private final JButton loadOlder = new JButton("Tải tin nhắn cũ");
     private final JLabel empty = new JLabel("Chưa có tin nhắn. Hãy bắt đầu cuộc trò chuyện!", SwingConstants.CENTER);
     private final List<ChatMessage> messages = new ArrayList<>();
+    private java.util.function.BiConsumer<Long, String> reportSpam = (id, details) -> { };
+
+    public void setReportSpamListener(java.util.function.BiConsumer<Long, String> listener) {
+        reportSpam = listener;
+    }
     private ConversationSummary conversation;
     private long currentUserId;
     private long focusedMessageId = -1;
@@ -604,8 +613,125 @@ public final class ChatPanel extends JPanel {
         stack.add(bubble);
         stack.add(Box.createVerticalStrut(4));
         stack.add(time);
-        row.add(stack);
+        if (!own && message.senderId() != null && message.status() != ChatMessageStatus.DELETED) {
+            row.add(withMessageActions(stack, message.id()));
+        } else {
+            row.add(stack);
+        }
         return row;
+    }
+
+    private JPanel withMessageActions(JPanel message, long messageId) {
+        JPanel cluster = new JPanel(new BorderLayout(4, 0));
+        cluster.setOpaque(false);
+        cluster.add(message, BorderLayout.CENTER);
+
+        JButton more = new IconButton(Glyph.MORE, "Tùy chọn tin nhắn");
+        JPanel slot = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        slot.setOpaque(false);
+        slot.add(more);
+        slot.setPreferredSize(more.getPreferredSize());
+        cluster.add(slot, BorderLayout.EAST);
+        more.setVisible(false);
+
+        StyledPopup menu = new StyledPopup();
+        menu.add(new PopupItem("Báo cáo spam", () -> promptSpamReport(messageId)));
+        more.addActionListener(event -> menu.show(more, 0, more.getHeight()));
+        MouseAdapter hover = new MouseAdapter() {
+            @Override public void mouseEntered(MouseEvent event) {
+                more.setVisible(true);
+            }
+
+            @Override public void mouseExited(MouseEvent event) {
+                var point = SwingUtilities.convertPoint(event.getComponent(), event.getPoint(), cluster);
+                if (!cluster.contains(point) && !menu.isVisible()) more.setVisible(false);
+            }
+        };
+        trackMessageHover(cluster, hover);
+        menu.addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
+            @Override public void popupMenuWillBecomeVisible(javax.swing.event.PopupMenuEvent event) { }
+            @Override public void popupMenuWillBecomeInvisible(javax.swing.event.PopupMenuEvent event) {
+                more.setVisible(false);
+            }
+            @Override public void popupMenuCanceled(javax.swing.event.PopupMenuEvent event) {
+                more.setVisible(false);
+            }
+        });
+        return cluster;
+    }
+
+    private static void trackMessageHover(Component component, MouseAdapter hover) {
+        component.addMouseListener(hover);
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) trackMessageHover(child, hover);
+        }
+    }
+
+    private void promptSpamReport(long messageId) {
+        JDialog dialog = new JDialog(SwingUtilities.getWindowAncestor(this),
+                "Báo cáo spam", Dialog.ModalityType.APPLICATION_MODAL);
+        dialog.setUndecorated(true);
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+
+        JPanel form = new JPanel(new BorderLayout(0, 16));
+        form.setBackground(ChatTheme.MILK);
+        form.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createEmptyBorder(22, 24, 20, 24)));
+        JLabel title = new JLabel("Báo cáo spam");
+        title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 22));
+        title.setForeground(INK);
+        form.add(title, BorderLayout.NORTH);
+
+        JTextArea details = new JTextArea(4, 30);
+        details.setLineWrap(true);
+        details.setWrapStyleWord(true);
+        details.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+        details.setForeground(INK);
+        details.setCaretColor(ChatTheme.TEAL_DARK);
+        details.setBackground(ChatTheme.CREAM);
+        details.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+        JScrollPane field = new JScrollPane(details);
+        field.setBorder(BorderFactory.createLineBorder(BORDER, 1, true));
+        JLabel label = new JLabel("Mô tả spam (không bắt buộc)");
+        label.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
+        label.setForeground(INK);
+        label.setLabelFor(details);
+        JLabel validation = new JLabel(" ");
+        validation.setForeground(DANGER);
+        JPanel body = new JPanel(new BorderLayout(0, 8));
+        body.setOpaque(false);
+        body.add(label, BorderLayout.NORTH);
+        body.add(field, BorderLayout.CENTER);
+        body.add(validation, BorderLayout.SOUTH);
+        form.add(body, BorderLayout.CENTER);
+
+        JButton cancel = new ActionButton("Hủy", ActionButton.Style.SECONDARY);
+        JButton send = new ActionButton("Gửi báo cáo", ActionButton.Style.PRIMARY);
+        cancel.addActionListener(event -> dialog.dispose());
+        send.addActionListener(event -> {
+            String description = details.getText().strip();
+            if (description.length() > 1000) {
+                validation.setText("Mô tả tối đa 1000 ký tự.");
+                details.requestFocusInWindow();
+                return;
+            }
+            dialog.dispose();
+            reportSpam.accept(messageId, description);
+        });
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        actions.setOpaque(false);
+        actions.add(cancel);
+        actions.add(send);
+        form.add(actions, BorderLayout.SOUTH);
+
+        dialog.setContentPane(form);
+        dialog.getRootPane().setDefaultButton(send);
+        dialog.getRootPane().registerKeyboardAction(event -> dialog.dispose(),
+                KeyStroke.getKeyStroke("ESCAPE"), JComponent.WHEN_IN_FOCUSED_WINDOW);
+        dialog.pack();
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
     }
 
     /** A message that is still being sent, or failed and can be retried. */

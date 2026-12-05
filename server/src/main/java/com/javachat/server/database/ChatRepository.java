@@ -286,22 +286,7 @@ public final class ChatRepository {
                             UPDATE public.friendships SET status = 'ACCEPTED',
                                 responded_at = CURRENT_TIMESTAMP(3) WHERE id = ?
                             """, friendshipId);
-                    if (rows(connection, """
-                            SELECT c.id FROM public.conversations c
-                            JOIN public.conversation_members a ON a.conversation_id = c.id
-                            JOIN public.conversation_members b ON b.conversation_id = c.id
-                            WHERE c.type = 'DIRECT' AND a.user_id = ? AND b.user_id = ?
-                              AND a.left_at IS NULL AND b.left_at IS NULL
-                            """, currentUserId, requesterId).isEmpty()) {
-                        long id = insertId(connection, """
-                                INSERT INTO public.conversations (type, created_by)
-                                VALUES ('DIRECT', ?) RETURNING id
-                                """, currentUserId);
-                        execute(connection, """
-                                INSERT INTO public.conversation_members (conversation_id, user_id)
-                                VALUES (?, ?), (?, ?)
-                                """, id, currentUserId, id, requesterId);
-                    }
+                    ensureDirect(connection, requesterId);
                 } else {
                     execute(connection, "DELETE FROM public.friendships WHERE id = ?", friendshipId);
                 }
@@ -310,6 +295,72 @@ public final class ChatRepository {
                 connection.rollback();
                 throw error;
             }
+        }
+    }
+
+    public long openDirect(long otherUserId) throws SQLException {
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                requireAvailableUser(connection, otherUserId);
+                long id = ensureDirect(connection, otherUserId);
+                connection.commit();
+                return id;
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    private long ensureDirect(Connection connection, long otherUserId) throws SQLException {
+        rows(connection, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                "direct:" + Math.min(currentUserId, otherUserId) + ":" + Math.max(currentUserId, otherUserId));
+        var existing = rows(connection, """
+                SELECT c.id FROM public.conversations c
+                JOIN public.conversation_members a ON a.conversation_id = c.id
+                JOIN public.conversation_members b ON b.conversation_id = c.id
+                WHERE c.type = 'DIRECT' AND a.user_id = ? AND b.user_id = ?
+                  AND a.left_at IS NULL AND b.left_at IS NULL
+                ORDER BY c.id LIMIT 1
+                """, currentUserId, otherUserId);
+        if (!existing.isEmpty()) return ((Number) existing.getFirst().get("id")).longValue();
+        long id = insertId(connection, """
+                INSERT INTO public.conversations (type, created_by) VALUES ('DIRECT', ?) RETURNING id
+                """, currentUserId);
+        execute(connection, """
+                INSERT INTO public.conversation_members (conversation_id, user_id)
+                VALUES (?, ?), (?, ?)
+                """, id, currentUserId, id, otherUserId);
+        return id;
+    }
+
+    private void requireAvailableUser(Connection connection, long userId) throws SQLException {
+        if (userId == currentUserId || rows(connection, """
+                SELECT id FROM public.users WHERE id = ? AND role = 'USER' AND status = 'ACTIVE'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.friendships
+                      WHERE user_a_id = ? AND user_b_id = ? AND status = 'BLOCKED'
+                  )
+                """, userId, Math.min(currentUserId, userId), Math.max(currentUserId, userId)).isEmpty())
+            throw new IllegalArgumentException("User unavailable");
+    }
+
+    public void reportSpam(long messageId, String details) throws SQLException {
+        if (details != null && details.length() > 1000)
+            throw new IllegalArgumentException("Report details must be at most 1000 characters");
+        try (Connection connection = config.openConnection()) {
+            var eligible = rows(connection, """
+                    SELECT m.id FROM public.messages m
+                    JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
+                    WHERE m.id = ? AND cm.user_id = ? AND cm.left_at IS NULL
+                      AND m.sender_id <> ? AND m.message_type <> 'SYSTEM' AND m.status <> 'DELETED'
+                    """, messageId, currentUserId, currentUserId);
+            if (eligible.isEmpty()) throw new IllegalArgumentException("Message unavailable for reporting");
+            execute(connection, """
+                    INSERT INTO public.reports (reporter_id, message_id, reason, details)
+                    VALUES (?, ?, 'SPAM', ?) ON CONFLICT (reporter_id, message_id) DO NOTHING
+                    """, currentUserId, messageId, details);
         }
     }
 
@@ -347,9 +398,7 @@ public final class ChatRepository {
                         """, id, currentUserId);
                 for (long memberId : memberIds.stream().distinct().toList()) {
                     if (memberId == currentUserId) continue;
-                    if (rows(connection, """
-                            SELECT id FROM public.users WHERE id = ? AND role = 'USER' AND status = 'ACTIVE'
-                            """, memberId).isEmpty()) throw new IllegalArgumentException("Group member unavailable");
+                    requireAvailableUser(connection, memberId);
                     execute(connection, """
                             INSERT INTO public.conversation_members (conversation_id, user_id)
                             VALUES (?, ?)

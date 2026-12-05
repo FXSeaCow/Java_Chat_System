@@ -44,6 +44,32 @@ public final class MockChatStoreSmokeTest {
         var newGroup = store.createGroup(new GroupCreateRequest("Nhóm mới", "Mô tả", null, List.of(2L)));
         check(newGroup.conversation().id() == 6L && store.groupMembers(6L).size() == 2,
                 "in-memory group creation");
+        var searchStore = MockChatStore.fromSnapshot(Map.of(
+                "currentUserId", 1L,
+                "users", List.of(
+                        Map.of("id", 2L, "username", "blocked", "role", "USER", "status", "ACTIVE"),
+                        Map.of("id", 3L, "username", "available", "role", "USER", "status", "ACTIVE")),
+                "friendships", List.of(Map.of("id", 1L, "requester_id", 2L,
+                        "addressee_id", 1L, "status", "BLOCKED")),
+                "conversations", List.of(), "members", List.of(), "groups", List.of(),
+                "messages", List.of(), "attachments", List.of()));
+        check(searchStore.people().stream().map(user -> user.id()).toList().equals(List.of(3L)),
+                "active user who blocked the viewer is hidden");
+        long directId = searchStore.openDirect(3L).conversation().id();
+        check(searchStore.openDirect(3L).conversation().id() == directId,
+                "opening a direct chat twice reuses the conversation");
+        var received = store.messages(4L).stream()
+                .filter(message -> message.senderId() != null && message.senderId() != store.currentUserId()
+                        && message.messageType() != ChatMessageType.SYSTEM)
+                .findFirst().orElseThrow();
+        store.reportSpam(received.id(), "Spam");
+        store.reportSpam(received.id(), "Repeat report");
+        try {
+            store.reportSpam(sent.id(), "Own message");
+            throw new AssertionError("reporting your own message must fail");
+        } catch (IllegalArgumentException expected) {
+            // Own messages cannot be reported.
+        }
         System.out.println("MockChatStoreSmokeTest passed");
     }
 

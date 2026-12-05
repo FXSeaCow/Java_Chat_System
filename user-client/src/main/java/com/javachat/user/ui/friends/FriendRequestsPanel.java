@@ -1,5 +1,7 @@
 package com.javachat.user.ui.friends;
 
+import com.javachat.user.ui.ActionButton;
+
 import com.javachat.user.ui.chat.ChatTheme;
 
 import com.javachat.shared.dto.FriendDtos.FriendListResponse;
@@ -53,10 +55,10 @@ public final class FriendRequestsPanel extends JPanel {
     private final JPanel results = new JPanel(new BorderLayout());
     private final JLabel empty = new JLabel("", SwingConstants.CENTER);
     private final JLabel count = new JLabel();
-    private final JButton incomingButton = new JButton();
-    private final JButton outgoingButton = new JButton();
-    private final JButton acceptButton = new JButton("Chấp nhận");
-    private final JButton rejectButton = new JButton("Từ chối");
+    private final JButton incomingButton = new ActionButton("", ActionButton.Style.TAB);
+    private final JButton outgoingButton = new ActionButton("", ActionButton.Style.TAB);
+    private final JButton acceptButton = new ActionButton("Chấp nhận", ActionButton.Style.PRIMARY);
+    private final JButton rejectButton = new ActionButton("Từ chối", ActionButton.Style.DANGER);
     private final JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
     private boolean showIncoming = true;
     private long pendingRequestId = -1;
@@ -81,34 +83,33 @@ public final class FriendRequestsPanel extends JPanel {
         header.add(headingRow, BorderLayout.NORTH);
         JPanel tabs = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         tabs.setOpaque(false);
-        incomingButton.addActionListener(event -> { showIncoming = true; refresh(); });
-        outgoingButton.addActionListener(event -> { showIncoming = false; refresh(); });
-        tabs.add(incomingButton);
-        tabs.add(outgoingButton);
+        incomingButton.addActionListener(event -> { if (!showIncoming) { showIncoming = true; refresh(); } });
+        outgoingButton.addActionListener(event -> { if (showIncoming) { showIncoming = false; refresh(); } });
+        JPanel tabButtons = new JPanel(new java.awt.GridLayout(1, 2, 8, 0));
+        tabButtons.setOpaque(false);
+        tabButtons.add(incomingButton);
+        tabButtons.add(outgoingButton);
+        tabs.add(tabButtons);
         header.add(tabs, BorderLayout.SOUTH);
         add(header, BorderLayout.NORTH);
 
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         list.setFixedCellHeight(76);
         list.setCellRenderer(new RequestRenderer());
-        list.setBackground(Color.WHITE);
+        list.setBackground(ChatTheme.MILK);
         list.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting()) updateActions();
         });
         scroll.setBorder(null);
         scroll.getVerticalScrollBar().setUnitIncrement(16);
-        results.setBackground(Color.WHITE);
-        results.setBorder(BorderFactory.createLineBorder(new Color(226, 235, 245)));
+        results.setBackground(ChatTheme.MILK);
+        results.setBorder(BorderFactory.createLineBorder(ChatTheme.BORDER, 1, true));
         add(results, BorderLayout.CENTER);
 
         empty.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         empty.setForeground(MUTED);
         actions.setOpaque(false);
-        acceptButton.setBackground(BLUE);
-        acceptButton.setForeground(Color.WHITE);
-        acceptButton.setFocusPainted(false);
-        rejectButton.setFocusPainted(false);
         acceptButton.addActionListener(event -> respond(FriendRequestDecision.ACCEPT));
         rejectButton.addActionListener(event -> respond(FriendRequestDecision.REJECT));
         actions.add(rejectButton);
@@ -172,8 +173,8 @@ public final class FriendRequestsPanel extends JPanel {
         }
         incomingButton.setText("Đã nhận (" + incoming.size() + ")");
         outgoingButton.setText("Đã gửi (" + outgoing.size() + ")");
-        incomingButton.setEnabled(!showIncoming);
-        outgoingButton.setEnabled(showIncoming);
+        incomingButton.setSelected(showIncoming);
+        outgoingButton.setSelected(!showIncoming);
         count.setText(model.size() + " lời mời");
         results.removeAll();
         if (model.isEmpty()) {
@@ -215,7 +216,7 @@ public final class FriendRequestsPanel extends JPanel {
             setBorder(BorderFactory.createEmptyBorder(10, 15, 10, 15));
             avatar.setPreferredSize(new Dimension(44, 44));
             avatar.setOpaque(true);
-            avatar.setBackground(new Color(219, 234, 252));
+            avatar.setBackground(ChatTheme.TEAL_PALE);
             avatar.setForeground(BLUE);
             avatar.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
             add(avatar, BorderLayout.WEST);
@@ -248,7 +249,7 @@ public final class FriendRequestsPanel extends JPanel {
         protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(selected ? new Color(237, 247, 255) : Color.WHITE);
+            g.setColor(selected ? ChatTheme.TEAL_PALE : ChatTheme.MILK);
             g.fillRoundRect(0, 2, getWidth(), getHeight() - 4, 14, 14);
             g.dispose();
             super.paintComponent(graphics);

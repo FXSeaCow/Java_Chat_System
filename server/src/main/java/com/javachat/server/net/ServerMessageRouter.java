@@ -211,7 +211,7 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
         ChatRepository chat = new ChatRepository(config, userId);
         if (type == MessageType.GROUP_CREATE_REQUEST) {
             GroupDtos.GroupCreateRequest request = ProtocolJson.payload(payload, GroupDtos.GroupCreateRequest.class);
-            long id = chat.createGroup(request.name(), request.description(), request.initialMemberIds());
+            long id = chat.createGroup(request.name(), request.description(), request.initialMemberIds(), null).id();
             return result(MessageType.GROUP_CREATE_RESPONSE, groupResponse(id));
         }
         if (type == MessageType.GROUP_UPDATE_REQUEST) {

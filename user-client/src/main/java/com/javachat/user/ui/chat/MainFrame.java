@@ -211,6 +211,10 @@ public final class MainFrame extends JFrame {
         conversations.setSelectionListener(this::selectConversation);
         conversations.setFindPeopleListener(this::showPeopleSearch);
         conversations.setCreateGroupListener(() -> showDetail(groupCreate));
+        peopleSearch.setGroupListener(user -> {
+            showDetail(groupCreate);
+            groupCreate.preselectMember(user.id());
+        });
         conversations.setManageGroupListener(() -> showDetail(groupManagement));
     }
 
@@ -754,6 +758,10 @@ public final class MainFrame extends JFrame {
     }
 
     public void setPeople(List<User> people) { peopleSearch.setPeople(people); }
+    public void setPeopleChatListener(Consumer<User> listener) { peopleSearch.setChatListener(listener); }
+    public void setReportSpamListener(java.util.function.BiConsumer<Long, String> listener) {
+        chat.setReportSpamListener(listener);
+    }
     public void setFriendIds(Set<Long> ids) { peopleSearch.setFriendIds(ids); }
     public void setPendingFriendIds(Set<Long> ids) { peopleSearch.setPendingIds(ids); }
     public void setPeopleSearchListener(Consumer<String> listener) { peopleSearch.setSearchListener(listener); }

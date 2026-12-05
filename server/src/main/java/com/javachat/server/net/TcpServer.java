@@ -99,13 +99,7 @@ public final class TcpServer implements AutoCloseable {
     }
 
     public void publish(MessageType type, Object payload, Set<Long> recipients) {
-        Map<String, Object> event = envelope(type, null, payload);
-        for (ClientSession session : clients) {
-            if (recipients.contains(session.userId)) {
-                try { session.send(event); }
-                catch (IOException error) { session.close(); }
-            }
-        }
+        publishEvent(type, payload, recipients);
     }
 
     private void acceptClients() {
