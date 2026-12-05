@@ -183,7 +183,8 @@ public final class AdminFrame extends JFrame {
         cards.removeAll();
         cards.add(new LoginHistoryPanel(AdminData.rows(snapshot, "loginHistory")), "history");
         cards.add(new GroupListPanel(AdminData.rows(snapshot, "groups")), "groups");
-        cards.add(new SpamReportPanel(AdminData.rows(snapshot, "reports"), this::updateReport), "reports");
+        cards.add(new SpamReportPanel(AdminData.rows(snapshot, "reports"), this::updateReport,
+                this::updateUserStatus), "reports");
         cards.add(new UserManagementPanel(AdminData.rows(snapshot, "users"), this::updateUserStatus,
                 this::createUser, this::editUser, this::deleteUser), "users");
         cards.add(new FriendStatisticsPanel(AdminData.rows(snapshot, "friendStats")), "friend-stats");

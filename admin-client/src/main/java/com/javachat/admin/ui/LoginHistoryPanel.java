@@ -20,11 +20,12 @@ final class LoginHistoryPanel extends JPanel {
     LoginHistoryPanel(List<Map<String, Object>> sessions) {
         setLayout(new BorderLayout());
         JTable table = AdminTheme.table(AdminData.table(sessions, row -> new Object[] {
-                AdminData.text(row, "display_name"), AdminData.text(row, "email"),
+                AdminData.text(row, "display_name"), "@" + AdminData.text(row, "username"),
+                AdminData.text(row, "friends"),
                 AdminData.text(row, "device_info"), AdminData.text(row, "ip_address"),
-                AdminData.time(row, "logged_in_at"), AdminData.text(row, "session_status")
-        }), new Object[] {"Người dùng", "Email", "Thiết bị", "Địa chỉ IP", "Đăng nhập lúc", "Trạng thái"});
-        AdminTheme.columnWidths(table, 145, 185, 175, 130, 165, 140);
+                AdminData.sortableTime(row, "logged_in_at"), AdminData.text(row, "session_status")
+        }), new Object[] {"Người dùng", "Tên đăng nhập", "Bạn bè", "Thiết bị", "Địa chỉ IP", "Đăng nhập lúc", "Trạng thái"});
+        AdminTheme.columnWidths(table, 145, 135, 260, 175, 125, 165, 140);
         TableRowSorter<?> sorter = new TableRowSorter<>(table.getModel());
         table.setRowSorter(sorter);
 
@@ -32,8 +33,8 @@ final class LoginHistoryPanel extends JPanel {
         surface.setLayout(new BorderLayout(0, 14));
         JPanel toolbar = new JPanel(new BorderLayout());
         toolbar.setOpaque(false);
-        JTextField search = AdminTheme.searchField("Tìm người dùng, email hoặc địa chỉ IP");
-        search.setToolTipText("Tìm người dùng, email hoặc địa chỉ IP");
+        JTextField search = AdminTheme.searchField("Tìm người dùng, tên đăng nhập, bạn bè hoặc IP");
+        search.setToolTipText("Tìm người dùng, tên đăng nhập, bạn bè hoặc địa chỉ IP");
         toolbar.add(search, BorderLayout.WEST);
         JComboBox<String> period = new JComboBox<>(new String[] {"Tất cả", "7 ngày gần đây", "30 ngày gần đây"});
         AdminTheme.styleComboBox(period);
