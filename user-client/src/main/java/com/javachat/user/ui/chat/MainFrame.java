@@ -731,6 +731,18 @@ public final class MainFrame extends JFrame {
         chat.setLoadOlderListener(listener);
     }
 
+    public void setClearHistoryListener(LongConsumer listener) {
+        chat.setClearHistoryListener(listener);
+    }
+
+    public void setHideMessagesListener(java.util.function.BiConsumer<Long, List<Long>> listener) {
+        chat.setHideMessagesListener(listener);
+    }
+
+    public void setRecallMessagesListener(java.util.function.BiConsumer<Long, List<Long>> listener) {
+        chat.setRecallMessagesListener(listener);
+    }
+
     /** Called after MESSAGE_CREATED_EVENT or a successful send response. */
     public void appendMessage(ChatMessage message) {
         chat.appendMessage(message);

@@ -314,6 +314,22 @@ public final class ServerApp {
                     repository.reportSpam(number(body, "messageId"), optionalText(body, "details"));
                     respond(exchange, 200, Map.of("ok", true));
                 }
+                case "/api/conversations/clear-history" -> {
+                    repository.clearHistory(number(body, "conversationId"));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/messages/hide" -> {
+                    repository.hideMessages(number(body, "conversationId"), messageIds(body));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/messages/recall" -> {
+                    long conversationId = number(body, "conversationId");
+                    List<Long> ids = messageIds(body);
+                    Set<Long> recipients = repository.recallMessages(conversationId, ids);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.MESSAGE_DELETED_EVENT,
+                            Map.of("conversationId", conversationId, "messageIds", ids), recipients);
+                    respond(exchange, 200, Map.of("ok", true));
+                }
                 case "/api/messages" -> {
                     long conversationId = number(body, "conversationId");
                     var sent = repository.sendMessage(conversationId,
@@ -425,6 +441,13 @@ public final class ServerApp {
         Object value = body.get(key);
         if (!(value instanceof Number number)) throw new IllegalArgumentException("Missing number: " + key);
         return number.longValue();
+    }
+
+    private static List<Long> messageIds(Map<String, Object> body) {
+        return Json.array(body.get("messageIds")).stream().map(value -> {
+            if (!(value instanceof Number number)) throw new IllegalArgumentException("Invalid message ID");
+            return number.longValue();
+        }).toList();
     }
 
     private static java.util.UUID optionalRequestId(Map<String, Object> body) {

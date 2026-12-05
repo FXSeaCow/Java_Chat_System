@@ -249,6 +249,28 @@ public final class UserClientApp {
                 return null;
             });
         });
+        frame.setClearHistoryListener(conversationId ->
+                runRemote(frame, api, current, () -> {
+                    api.post("/api/conversations/clear-history", Map.of("conversationId", conversationId));
+                    return null;
+                }, success -> { }, () -> {
+                    frame.setMessages(conversationId, current.get().messages(conversationId));
+                    frame.setHistoryLoadState(conversationId,
+                            current.get().hasOlderHistory(conversationId), false, false);
+                }));
+        frame.setHideMessagesListener((conversationId, ids) ->
+                runRemote(frame, api, current, () -> {
+                    api.post("/api/messages/hide", Map.of("conversationId", conversationId, "messageIds", ids));
+                    return null;
+                }, success -> { }, () -> refreshLiveMessages(frame, current.get())));
+        frame.setRecallMessagesListener((conversationId, ids) ->
+                runRemote(frame, api, current, () -> {
+                    api.post("/api/messages/recall", Map.of("conversationId", conversationId, "messageIds", ids));
+                    return null;
+                }, success -> { }, () -> {
+                    current.get().recallMessagesLocal(ids);
+                    refreshLiveMessages(frame, current.get());
+                }));
         frame.setSendMessageListener(request -> sendMessageRemote(frame, api, current, request));
         frame.setCreateGroupListener(request -> {
             frame.setGroupCreatePending(request.name());
@@ -339,6 +361,13 @@ public final class UserClientApp {
                                     });
                         }
                     });
+                } else if (event.type() == MessageType.MESSAGE_DELETED_EVENT) {
+                    MessageRecallEvent recalled = ProtocolJson.payload(event.payload(), MessageRecallEvent.class);
+                    SwingUtilities.invokeLater(() -> {
+                        if (!frame.isDisplayable()) return;
+                        current.get().recallMessagesLocal(recalled.messageIds());
+                        refreshLiveMessages(frame, current.get());
+                    });
                 } else if (event.type() == MessageType.FRIEND_REQUEST_RECEIVED_EVENT
                         || event.type() == MessageType.FRIEND_REQUEST_UPDATED_EVENT
                         || event.type() == MessageType.GROUP_CREATED_EVENT
@@ -412,6 +441,12 @@ public final class UserClientApp {
     private static void runRemote(MainFrame frame, LiveApiClient api,
                                   AtomicReference<MockChatStore> current, RemoteAction action,
                                   java.util.function.Consumer<Boolean> finished) {
+        runRemote(frame, api, current, action, finished, () -> { });
+    }
+
+    private static void runRemote(MainFrame frame, LiveApiClient api,
+                                  AtomicReference<MockChatStore> current, RemoteAction action,
+                                  java.util.function.Consumer<Boolean> finished, Runnable afterRefresh) {
         CompletableFuture.supplyAsync(() -> {
             Long conversationId;
             try {
@@ -442,6 +477,7 @@ public final class UserClientApp {
             }
             current.get().mergeLiveSnapshot(result.store());
             refresh(frame, current.get());
+            afterRefresh.run();
             if (result.conversationId() != null) {
                 current.get().conversationSummaries().stream()
                         .filter(item -> item.conversation().id() == result.conversationId())
@@ -514,4 +550,5 @@ public final class UserClientApp {
     }
 
     private record RemoteResult(Long conversationId, MockChatStore store, Exception refreshError) { }
+    private record MessageRecallEvent(long conversationId, List<Long> messageIds) { }
 }
