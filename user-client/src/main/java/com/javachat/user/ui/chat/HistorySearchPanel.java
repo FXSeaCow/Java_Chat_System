@@ -18,10 +18,14 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
+import java.awt.Container;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Rectangle;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.text.Normalizer;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -83,7 +87,7 @@ final class HistorySearchPanel extends JPanel {
         top.add(Box.createVerticalStrut(15));
         query.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         query.setForeground(INK);
-        query.setToolTipText("Tìm theo nội dung tin nhắn đã tải");
+        query.setToolTipText("Tìm theo nội dung tin nhắn đã tải; bấm kết quả để đến tin nhắn");
         query.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
                 BorderFactory.createEmptyBorder(10, 11, 10, 11)));
@@ -208,7 +212,20 @@ final class HistorySearchPanel extends JPanel {
         button.add(top, BorderLayout.NORTH);
         button.add(snippet, BorderLayout.CENTER);
         button.addActionListener(event -> selectMessage.accept(message.id()));
+        forwardClicksToButton(button, top);
+        forwardClicksToButton(button, snippet);
         return button;
+    }
+
+    private static void forwardClicksToButton(JButton button, Component child) {
+        child.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        child.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent event) {
+                if (event.getButton() == MouseEvent.BUTTON1) button.doClick();
+            }
+        });
+        if (child instanceof Container container)
+            for (Component nested : container.getComponents()) forwardClicksToButton(button, nested);
     }
 
     private static String clip(String text, int limit) {

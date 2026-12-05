@@ -18,4 +18,5 @@ với format `JC-<số>-<tên>.md` hiện có.
 | Cấu trúc và dữ liệu | [Tổng quan hệ thống](tong-quan-he-thong.md) |
 | Xác thực và quản trị | [Tài khoản](tai-khoan.md) |
 | Giao thức, presence và chat | [Giao tiếp và chat](giao-tiep-va-chat.md) |
+| Xóa lịch sử, thu hồi và tìm tin | [Lịch sử và thao tác tin nhắn](lich-su-va-thao-tac-tin-nhan.md) |
 | Các màn hình | [Giao diện](giao-dien.md) |
