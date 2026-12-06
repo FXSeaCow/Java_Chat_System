@@ -59,10 +59,44 @@ public final class UserClientApp {
             frame.setLogoutListener(() -> logout(frame, api));
             frame.setPasswordChangeListener(request -> changePassword(frame, api, request));
             frame.setVisible(true);
-            loadLive(frame, api);
+            if (api.isEncryptionUnlocked()) {
+                loadLive(frame, api);
+            } else {
+                var password = new javax.swing.JPasswordField(24);
+                int choice = JOptionPane.showConfirmDialog(frame, new Object[]{
+                        "Nhập mật khẩu đã dùng để bảo vệ khóa chat nhóm trên máy này.", password
+                }, "Mở khóa chat nhóm", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+                if (choice != JOptionPane.OK_OPTION) {
+                    loadLive(frame, api);
+                    return;
+                }
+                char[] previousPassword = password.getPassword();
+                password.setText("");
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        api.unlockEncryptionIdentity(previousPassword);
+                    } catch (java.io.IOException error) {
+                        throw new CompletionException(error);
+                    } finally {
+                        java.util.Arrays.fill(previousPassword, '\0');
+                    }
+                }).whenComplete((ignored, error) -> SwingUtilities.invokeLater(() -> {
+                    if (!frame.isDisplayable()) return;
+                    if (error != null) showError(frame, "Không thể mở khóa chat nhóm.", error);
+                    loadLive(frame, api);
+                }));
+            }
         }, (loginName, password) -> {
             LiveApiClient api = new LiveApiClient();
             api.login(loginName, password);
+            char[] keyPassword = password.toCharArray();
+            try {
+                api.unlockEncryptionIdentity(keyPassword);
+            } catch (java.io.IOException error) {
+                System.err.println("Không thể mở khóa mã hóa nhóm trên thiết bị này.");
+            } finally {
+                java.util.Arrays.fill(keyPassword, '\0');
+            }
             authenticatedApi.set(api);
             CompletableFuture.runAsync(() -> {
                 try {
@@ -351,14 +385,21 @@ public final class UserClientApp {
                     current.get().recallMessagesLocal(ids);
                     refreshLiveMessages(frame, current.get());
                 }));
-        frame.setSendMessageListener(request -> sendMessageRemote(frame, api, current, request));
+        frame.setSendMessageListener(request -> {
+            if (current.get().isArchivedGroup(request.conversationId())) {
+                JOptionPane.showMessageDialog(frame, "Bạn chỉ có thể đọc lịch sử của nhóm đã rời.");
+                return;
+            }
+            sendMessageRemote(frame, api, current, request);
+        });
         frame.setCreateGroupListener(request -> {
             frame.setGroupCreatePending(request.name());
             var requestId = groupRequestIds.computeIfAbsent(request, ignored -> java.util.UUID.randomUUID());
             runRemote(frame, api, current, () -> {
                 var result = api.post("/api/groups", Map.of(
                         "name", request.name(), "description", request.description(),
-                        "memberIds", request.initialMemberIds(), "clientRequestId", requestId.toString()));
+                        "memberIds", request.initialMemberIds(), "clientRequestId", requestId.toString(),
+                        "rotation", api.prepareInitialRotation(request.initialMemberIds())));
                 return ((Number) result.get("id")).longValue();
             }, success -> {
                 frame.setGroupCreatePending(null);
@@ -375,15 +416,21 @@ public final class UserClientApp {
         });
         frame.setRemoveGroupMemberListener(request -> {
             runRemote(frame, api, current, () -> {
-                api.post("/api/groups/remove-member", Map.of(
-                        "conversationId", request.conversationId(), "userId", request.userId()));
+                var body = new LinkedHashMap<String, Object>();
+                body.put("conversationId", request.conversationId());
+                body.put("userId", request.userId());
+                if (request.userId() != current.get().currentUserId()) {
+                    body.put("rotation", api.prepareRotation(request.conversationId(), null, request.userId()));
+                }
+                api.post("/api/groups/remove-member", body);
                 return null;
             });
         });
         frame.setAddGroupMemberListener(request -> {
             runRemote(frame, api, current, () -> {
                 api.post("/api/groups/add-member", Map.of(
-                        "conversationId", request.conversationId(), "userId", request.userId()));
+                        "conversationId", request.conversationId(), "userId", request.userId(),
+                        "rotation", api.prepareRotation(request.conversationId(), request.userId(), null)));
                 return null;
             });
         });
@@ -428,6 +475,11 @@ public final class UserClientApp {
                         if (frame.isDisplayable()) frame.applyPresence(update);
                     });
                 } else if (event.type() == MessageType.MESSAGE_CREATED_EVENT) {
+                    if (event.payload().isJsonObject() && event.payload().getAsJsonObject().has("groupKeyVersion")
+                            && !event.payload().getAsJsonObject().get("groupKeyVersion").isJsonNull()) {
+                        CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current));
+                        return;
+                    }
                     ChatMessage message = ProtocolJson.payload(event.payload(), ChatMessage.class);
                     SwingUtilities.invokeLater(() -> {
                         if (!frame.isDisplayable()) return;
@@ -454,6 +506,21 @@ public final class UserClientApp {
                         || event.type() == MessageType.GROUP_MEMBER_ADDED_EVENT
                         || event.type() == MessageType.GROUP_MEMBER_REMOVED_EVENT) {
                     CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current));
+                    var payload = event.payload();
+                    if (payload != null && payload.isJsonObject()) {
+                        var groupEvent = payload.getAsJsonObject();
+                        if (groupEvent.has("groupName") && groupEvent.has("userId")
+                                && groupEvent.get("userId").getAsLong() == initial.currentUserId()) {
+                            boolean added = event.type() == MessageType.GROUP_MEMBER_ADDED_EVENT;
+                            boolean voluntary = groupEvent.has("voluntary") && groupEvent.get("voluntary").getAsBoolean();
+                            String message = (added ? "Bạn đã được thêm vào nhóm " :
+                                    "Bạn đã bị xóa khỏi nhóm ") + groupEvent.get("groupName").getAsString() + ".";
+                            if (!voluntary) SwingUtilities.invokeLater(() -> {
+                                if (frame.isDisplayable()) JOptionPane.showMessageDialog(frame, message,
+                                        "Thông báo nhóm", JOptionPane.INFORMATION_MESSAGE);
+                            });
+                        }
+                    }
                 }
             }, connection -> {
                 SwingUtilities.invokeLater(() -> {
@@ -507,11 +574,9 @@ public final class UserClientApp {
                 .map(request -> request.requesterId()).collect(java.util.stream.Collectors.toSet()));
         frame.setFriendList(store.friendList());
         frame.setFriendRequestUsers(store.requestUsers());
-        frame.setGroupCandidates(store.people());
+        frame.setGroupCandidates(store.friendList().friends());
         frame.setGroupUsers(store.allUsers());
         frame.setGroups(store.myGroups());
-        frame.setGroupMembers(store.myGroups().isEmpty() ? List.of()
-                : store.groupMembers(store.myGroups().get(0).conversationId()));
         frame.setConversations(store.conversationSummaries());
         long activeConversationId = frame.activeConversationId();
         frame.setConversationBlocked(activeConversationId, store.isBlockedDirect(activeConversationId));
@@ -585,16 +650,26 @@ public final class UserClientApp {
         body.put("replyToId", request.replyToId());
         body.put("content", request.content());
         body.put("clientRequestId", request.clientMessageId().toString());
+        boolean group = current.get().conversationSummaries().stream().anyMatch(summary ->
+                summary.conversation().id() == request.conversationId()
+                        && summary.conversation().type() == com.javachat.shared.model.ConversationType.GROUP);
         CompletableFuture.supplyAsync(() -> {
             try {
-                return api.post("/api/messages", body);
+                if (group) api.encryptGroupMessage(request.conversationId(), body);
+                var payload = api.post("/api/messages", body);
+                if (!group) return payload;
+                return Map.of("id", payload.get("id"), "message",
+                        api.decodeMessage(com.javachat.shared.json.Json.object(payload.get("message"))));
             } catch (java.io.IOException error) {
                 throw new CompletionException(error);
             }
         }).whenComplete((payload, error) -> SwingUtilities.invokeLater(() -> {
             if (!frame.isDisplayable()) return;
             frame.updatePendingMessage(request, error != null, error == null);
-            if (error != null) return;
+            if (error != null) {
+                if (group) showError(frame, "Không gửi được tin nhắn nhóm.", error);
+                return;
+            }
             if (payload.get("message") instanceof Map<?, ?>) {
                 current.get().receiveMessage(com.javachat.shared.json.Json.object(payload.get("message")));
                 refreshLiveMessages(frame, current.get());

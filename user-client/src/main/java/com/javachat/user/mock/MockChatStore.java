@@ -385,11 +385,19 @@ public final class MockChatStore {
 
     public List<ConversationSummary> conversationSummaries() {
         return conversations.values().stream()
-                .filter(conversation -> activeMember(conversation.id(), currentUserId) != null)
+                .filter(conversation -> activeMember(conversation.id(), currentUserId) != null
+                        || isArchivedGroup(conversation.id()))
                 .map(this::summary)
                 .sorted(Comparator.comparing((ConversationSummary item) ->
                         item.conversation().updatedAt()).reversed())
                 .toList();
+    }
+
+    public boolean isArchivedGroup(long conversationId) {
+        Conversation conversation = conversations.get(conversationId);
+        return conversation != null && conversation.type() == ConversationType.GROUP
+                && members.stream().anyMatch(member -> member.conversationId() == conversationId
+                        && member.userId() == currentUserId && member.leftAt() != null);
     }
 
     public ConversationSummary directConversationWith(long userId) {

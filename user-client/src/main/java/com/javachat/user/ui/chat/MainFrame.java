@@ -585,10 +585,14 @@ public final class MainFrame extends JFrame {
 
     /** Supply FRIEND_LIST_RESPONSE on the Swing event dispatch thread. */
     public void setFriendList(FriendListResponse response) {
+        updateFriendLists(response);
+        if (response != null) setOnlineUserIds(response.onlineFriendIds());
+    }
+
+    public void updateFriendLists(FriendListResponse response) {
         friends.setFriendList(response);
         friendRequests.setFriendList(response);
         onlineFriends.setFriendList(response);
-        if (response != null) setOnlineUserIds(response.onlineFriendIds());
     }
 
     /** Initial set of online user IDs, if the application has a presence snapshot. */
@@ -746,6 +750,7 @@ public final class MainFrame extends JFrame {
 
     public void setCurrentUserId(long userId) {
         chat.setCurrentUserId(userId);
+        groupManagement.setCurrentUserId(userId);
     }
 
     /** Called after MESSAGE_HISTORY_RESPONSE for the selected conversation. */
@@ -823,7 +828,10 @@ public final class MainFrame extends JFrame {
     public void setAddFriendListener(Consumer<SendRequest> listener) { peopleSearch.setAddFriendListener(listener); }
     public void setPeopleBlockUserListener(Consumer<User> listener) { peopleSearch.setBlockUserListener(listener); }
     public void markFriendRequestSent(long userId) { peopleSearch.markRequestSent(userId); }
-    public void setGroupCandidates(List<User> users) { groupCreate.setAvailableMembers(users); }
+    public void setGroupCandidates(List<User> users) {
+        groupCreate.setAvailableMembers(users);
+        groupManagement.setFriends(users);
+    }
     public void setGroupUsers(List<User> users) { groupManagement.setUsers(users); }
     public void setGroups(List<GroupDetails> groups) { groupManagement.setGroups(groups); }
     public void setGroupMembers(List<ConversationMember> members) { groupManagement.setMembers(members); }

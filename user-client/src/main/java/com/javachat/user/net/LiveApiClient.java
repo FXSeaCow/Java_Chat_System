@@ -5,6 +5,8 @@ import com.javachat.shared.dto.ChatDtos.MessageHistoryResponse;
 import com.javachat.shared.dto.ProtocolMessage;
 import com.google.gson.JsonElement;
 import com.javachat.user.mock.MockChatStore;
+import com.javachat.user.crypto.GroupMessageCrypto;
+import com.javachat.user.crypto.LocalIdentityStore;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -13,6 +15,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.util.Base64;
 import java.time.Duration;
 import java.util.Map;
 import java.util.List;
@@ -37,6 +44,8 @@ public final class LiveApiClient {
     private final URI base;
     private final ClientNetworkConfig networkConfig;
     private volatile String token;
+    private volatile long authenticatedUserId;
+    private volatile KeyPair encryptionIdentity;
     private volatile List<Long> onlineFriendIdsAtLogin = List.of();
 
     public LiveApiClient() throws IOException {
@@ -50,14 +59,14 @@ public final class LiveApiClient {
     }
 
     public Map<String, Object> snapshot() throws IOException {
-        return request("GET", "/api/snapshot", null);
+        return decodeMessages(request("GET", "/api/snapshot", null));
     }
 
     public MessageHistoryResponse messageHistory(long conversationId, Long beforeId, int limit)
             throws IOException {
         String path = "/api/messages/history?conversationId=" + conversationId + "&limit=" + limit
                 + (beforeId == null ? "" : "&beforeId=" + beforeId);
-        Map<String, Object> page = request("GET", path, null);
+        Map<String, Object> page = decodeMessages(request("GET", path, null));
         Long next = page.get("nextBeforeMessageId") instanceof Number number ? number.longValue() : null;
         return new MessageHistoryResponse(MockChatStore.parseMessageRows(page), next,
                 Boolean.TRUE.equals(page.get("hasMore")));
@@ -102,7 +111,155 @@ public final class LiveApiClient {
         token = String.valueOf(result.get("token"));
         onlineFriendIdsAtLogin = Json.array(result.get("onlineFriendIds")).stream()
                 .map(value -> ((Number) value).longValue()).toList();
-        return ((Number) result.get("userId")).longValue();
+        authenticatedUserId = ((Number) result.get("userId")).longValue();
+        return authenticatedUserId;
+    }
+
+    public synchronized KeyPair unlockEncryptionIdentity(char[] password) throws IOException {
+        if (token == null || authenticatedUserId <= 0) throw new IllegalStateException("Login is required");
+        String server = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                base.resolve("/").toString().getBytes(StandardCharsets.UTF_8));
+        Path file = Path.of(System.getProperty("user.home"), ".java-chat", "identities",
+                server, authenticatedUserId + ".key");
+        try {
+            KeyPair identity;
+            if (Files.notExists(file)) {
+                identity = GroupMessageCrypto.generateIdentity();
+                try {
+                    LocalIdentityStore.saveNew(file, password, identity);
+                } catch (java.nio.file.FileAlreadyExistsException concurrentEnrollment) {
+                    identity = LocalIdentityStore.load(file, password);
+                }
+            } else {
+                identity = LocalIdentityStore.load(file, password);
+            }
+            post("/api/encryption/identity", Map.of("publicKey",
+                    Base64.getEncoder().encodeToString(identity.getPublic().getEncoded())));
+            encryptionIdentity = identity;
+            return identity;
+        } catch (GeneralSecurityException error) {
+            throw new IOException("Cannot unlock the local encryption identity", error);
+        }
+    }
+
+    public Map<String, Object> prepareRotation(long conversationId, Long added, Long removed)
+            throws IOException {
+        requireIdentity();
+        var input = new java.util.LinkedHashMap<String, Object>();
+        input.put("conversationId", conversationId);
+        if (added != null) input.put("addedUserId", added);
+        return wrapGroupKey(post("/api/encryption/group/recipients", input), removed);
+    }
+
+    public Map<String, Object> prepareInitialRotation(List<Long> memberIds) throws IOException {
+        requireIdentity();
+        return wrapGroupKey(post("/api/encryption/group/initial-recipients", Map.of("memberIds", memberIds)), null);
+    }
+
+    private Map<String, Object> wrapGroupKey(Map<String, Object> plan, Long removed) throws IOException {
+        try {
+            var aes = GroupMessageCrypto.generateConversationKey();
+            var factory = java.security.KeyFactory.getInstance("RSA");
+            var envelopes = new java.util.LinkedHashMap<String, String>();
+            for (Object item : Json.array(plan.get("recipients"))) {
+                var row = Json.object(item);
+                long id = ((Number) row.get("user_id")).longValue();
+                if (removed != null && id == removed) continue;
+                if (!(row.get("public_key") instanceof String key))
+                    throw new IOException("Thành viên " + id + " chưa thiết lập khóa mã hóa.");
+                var publicKey = factory.generatePublic(new java.security.spec.X509EncodedKeySpec(
+                        Base64.getDecoder().decode(key)));
+                envelopes.put(Long.toString(id), GroupMessageCrypto.wrap(aes, publicKey));
+            }
+            return Map.of("expectedVersion", plan.get("keyVersion"), "envelopes", envelopes);
+        } catch (GeneralSecurityException | IllegalArgumentException error) {
+            throw new IOException("Không thể tạo khóa nhóm.", error);
+        }
+    }
+
+    public void initializeGroupEncryption(long conversationId) throws IOException {
+        var state = post("/api/encryption/group/state", Map.of("conversationId", conversationId));
+        if (((Number) state.get("keyVersion")).longValue() == 0 || Boolean.TRUE.equals(state.get("rekeyRequired"))) {
+            post("/api/encryption/group/initialize", Map.of("conversationId", conversationId,
+                    "rotation", prepareRotation(conversationId, null, null)));
+        }
+    }
+
+    public void encryptGroupMessage(long conversationId, Map<String, Object> body) throws IOException {
+        initializeGroupEncryption(conversationId);
+        var state = post("/api/encryption/group/state", Map.of("conversationId", conversationId));
+        long version = ((Number) state.get("keyVersion")).longValue();
+        try {
+            var key = groupKey(state, version, requireIdentity());
+            if (key == null) throw new IOException("Không tìm thấy khóa hiện tại của nhóm.");
+            var encrypted = GroupMessageCrypto.encrypt(key, conversationId, authenticatedUserId, version,
+                    (String) body.get("content"));
+            body.put("content", encrypted.ciphertext());
+            body.put("groupKeyVersion", encrypted.keyVersion());
+            body.put("encryptionNonce", encrypted.nonce());
+        } catch (GeneralSecurityException | IllegalArgumentException error) {
+            throw new IOException("Không thể mã hóa tin nhắn.", error);
+        }
+    }
+
+    public Map<String, Object> decodeMessage(Map<String, Object> row) throws IOException {
+        return decodeMessage(row, new java.util.HashMap<>());
+    }
+
+    private Map<String, Object> decodeMessages(Map<String, Object> payload) throws IOException {
+        var states = new java.util.HashMap<Long, Map<String, Object>>();
+        var decoded = new java.util.ArrayList<Map<String, Object>>();
+        for (Object message : Json.array(payload.get("messages"))) {
+            decoded.add(decodeMessage(Json.object(message), states));
+        }
+        var result = new java.util.LinkedHashMap<>(payload);
+        result.put("messages", decoded);
+        return result;
+    }
+
+    private Map<String, Object> decodeMessage(Map<String, Object> row, Map<Long, Map<String, Object>> states)
+            throws IOException {
+        if (!(row.get("group_key_version") instanceof Number version) || "DELETED".equals(row.get("status")))
+            return row;
+        var result = new java.util.LinkedHashMap<>(row);
+        result.put("content", "[Tin nhắn mã hóa]");
+        KeyPair identity = encryptionIdentity;
+        if (identity == null || !(row.get("sender_id") instanceof Number sender)) return result;
+        long id = ((Number) row.get("conversation_id")).longValue();
+        var state = states.get(id);
+        if (state == null) {
+            state = post("/api/encryption/group/state", Map.of("conversationId", id));
+            states.put(id, state);
+        }
+        try {
+            var key = groupKey(state, version.longValue(), identity);
+            if (key != null) result.put("content", GroupMessageCrypto.decrypt(key, id, sender.longValue(),
+                    new GroupMessageCrypto.EncryptedText(version.longValue(), (String) row.get("encryption_nonce"),
+                            (String) row.get("content"))));
+        } catch (GeneralSecurityException | IllegalArgumentException error) {
+            result.put("content", "[Không thể giải mã tin nhắn]");
+        }
+        return result;
+    }
+
+    private static javax.crypto.SecretKey groupKey(Map<String, Object> state, long version, KeyPair identity)
+            throws GeneralSecurityException {
+        for (Object item : Json.array(state.get("envelopes"))) {
+            var row = Json.object(item);
+            if (((Number) row.get("key_version")).longValue() == version)
+                return GroupMessageCrypto.unwrap((String) row.get("wrapped_key"), identity.getPrivate());
+        }
+        return null;
+    }
+
+    private KeyPair requireIdentity() throws IOException {
+        KeyPair identity = encryptionIdentity;
+        if (identity == null) throw new IOException("Chưa mở khóa mã hóa trên thiết bị này.");
+        return identity;
+    }
+
+    public boolean isEncryptionUnlocked() {
+        return encryptionIdentity != null;
     }
 
     public List<Long> onlineFriendIdsAtLogin() {
@@ -114,6 +271,8 @@ public final class LiveApiClient {
             post("/api/auth/logout", Map.of());
         } finally {
             token = null;
+            encryptionIdentity = null;
+            authenticatedUserId = 0;
         }
     }
 
@@ -121,6 +280,8 @@ public final class LiveApiClient {
         post("/api/auth/change-password", Map.of(
                 "currentPassword", currentPassword, "newPassword", newPassword));
         token = null;
+        encryptionIdentity = null;
+        authenticatedUserId = 0;
     }
 
     private Map<String, Object> request(String method, String path, Object body) throws IOException {

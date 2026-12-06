@@ -19,8 +19,40 @@ import java.util.UUID;
 /** Database operations for one local development account. */
 public final class ChatRepository {
     private static final int RECENT_MESSAGE_LIMIT = 30;
+    private static final String VISIBLE_MESSAGE = """
+            AND (m.group_key_version IS NULL AND (cm.left_at IS NULL OR m.created_at <= cm.left_at)
+                 OR EXISTS (SELECT 1 FROM public.chat_group_key_envelopes e
+                            WHERE e.conversation_id = m.conversation_id
+                              AND e.key_version = m.group_key_version AND e.user_id = cm.user_id))
+            """;
     private final DatabaseConfig config;
     private final long currentUserId;
+
+    public void registerEncryptionIdentity(String encodedKey) throws SQLException {
+        try {
+            if (encodedKey.length() > 1024) throw new IllegalArgumentException("Invalid public key length");
+            var factory = java.security.KeyFactory.getInstance("RSA");
+            var key = factory.generatePublic(new java.security.spec.X509EncodedKeySpec(
+                    java.util.Base64.getDecoder().decode(encodedKey)));
+            if (!(key instanceof java.security.interfaces.RSAPublicKey rsa)
+                    || rsa.getModulus().bitLength() != 3072
+                    || !rsa.getPublicExponent().equals(java.math.BigInteger.valueOf(65537))) {
+                throw new IllegalArgumentException("Invalid RSA public key");
+            }
+            encodedKey = java.util.Base64.getEncoder().encodeToString(key.getEncoded());
+        } catch (java.security.GeneralSecurityException error) {
+            throw new IllegalArgumentException("Invalid RSA public key", error);
+        }
+        try (Connection connection = config.openConnection()) {
+            int accepted = execute(connection, """
+                    INSERT INTO public.chat_user_public_keys AS registered (user_id, public_key)
+                    VALUES (?, ?)
+                    ON CONFLICT (user_id) DO UPDATE SET public_key = EXCLUDED.public_key
+                    WHERE registered.public_key = EXCLUDED.public_key
+                    """, currentUserId, encodedKey);
+            if (accepted != 1) throw new IllegalArgumentException("Another encryption identity is registered");
+        }
+    }
 
     public ChatRepository(DatabaseConfig config, long currentUserId) {
         this.config = config;
@@ -84,7 +116,8 @@ public final class ChatRepository {
                     """, currentUserId, currentUserId));
             String mine = """
                     SELECT conversation_id FROM public.conversation_members
-                    WHERE user_id = ? AND left_at IS NULL
+                    WHERE user_id = ? AND (left_at IS NULL OR conversation_id IN
+                        (SELECT conversation_id FROM public.group_details))
                     """;
             result.put("conversations", rows(connection,
                     "SELECT id, type, created_by, created_at, updated_at FROM public.conversations "
@@ -105,31 +138,31 @@ public final class ChatRepository {
                             + "ORDER BY conversation_id", currentUserId));
             List<Map<String, Object>> recentMessages = rows(connection, """
                     SELECT id, conversation_id, sender_id, reply_to_id, content, message_type,
-                           status, created_at, edited_at
+                           status, created_at, edited_at, group_key_version, encryption_nonce
                     FROM (
                         SELECT m.*, ROW_NUMBER() OVER (
                             PARTITION BY m.conversation_id ORDER BY m.created_at DESC, m.id DESC
                         ) AS page_row
-                        FROM public.messages m
-                        WHERE m.conversation_id IN (""" + mine + """
-                        ) AND m.id > (SELECT cm.cleared_through_message_id
-                            FROM public.conversation_members cm
-                            WHERE cm.conversation_id = m.conversation_id AND cm.user_id = ?)
+                        FROM public.messages m JOIN public.conversation_members cm
+                            ON cm.conversation_id = m.conversation_id
+                        WHERE cm.user_id = ? AND m.id > cm.cleared_through_message_id
                           AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
-                              WHERE h.message_id = m.id AND h.user_id = ?)
+                              WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                    """ + VISIBLE_MESSAGE + """
                     ) recent
                     WHERE page_row <= ? ORDER BY created_at, id
-                    """, currentUserId, currentUserId, currentUserId, RECENT_MESSAGE_LIMIT);
+                    """, currentUserId, RECENT_MESSAGE_LIMIT);
             result.put("messages", recentMessages);
             result.put("attachments", attachmentsForMessages(connection, recentMessages));
             result.put("messageCounts", rows(connection, """
                     SELECT m.conversation_id, COUNT(*) AS message_count
                     FROM public.messages m JOIN public.conversation_members cm
                       ON cm.conversation_id = m.conversation_id
-                    WHERE cm.user_id = ? AND cm.left_at IS NULL
+                    WHERE cm.user_id = ?
                       AND m.id > cm.cleared_through_message_id
                       AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
                           WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                    """ + VISIBLE_MESSAGE + """
                     GROUP BY m.conversation_id
                     """, currentUserId));
             result.put("unreadCounts", rows(connection, """
@@ -142,6 +175,7 @@ public final class ChatRepository {
                           WHERE h.message_id = m.id AND h.user_id = cm.user_id)
                       AND m.sender_id IS NOT NULL AND m.sender_id <> ?
                       AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
+                    """ + VISIBLE_MESSAGE + """
                     GROUP BY m.conversation_id
                     """, currentUserId, currentUserId));
             connection.commit();
@@ -154,11 +188,13 @@ public final class ChatRepository {
             throw new IllegalArgumentException("Invalid history request");
         try (Connection connection = config.openConnection()) {
             connection.setReadOnly(true);
-            requireMember(connection, conversationId);
-            long clearedThrough = ((Number) rows(connection, """
-                    SELECT cleared_through_message_id FROM public.conversation_members
-                    WHERE conversation_id = ? AND user_id = ?
-                    """, conversationId, currentUserId).getFirst().get("cleared_through_message_id")).longValue();
+            if (rows(connection, """
+                    SELECT 1 FROM public.conversation_members cm
+                    JOIN public.conversations c ON c.id = cm.conversation_id
+                    WHERE cm.conversation_id = ? AND cm.user_id = ?
+                      AND (cm.left_at IS NULL OR c.type = 'GROUP')
+                    """, conversationId, currentUserId).isEmpty())
+                throw new IllegalArgumentException("Conversation unavailable");
             if (beforeId != null && rows(connection,
                     "SELECT id FROM public.messages WHERE id = ? AND conversation_id = ?",
                     beforeId, conversationId).isEmpty())
@@ -170,15 +206,17 @@ public final class ChatRepository {
                     )
                     """;
             String sql = """
-                    SELECT id, conversation_id, sender_id, reply_to_id, content, message_type,
-                           status, created_at, edited_at
-                    FROM public.messages m WHERE m.conversation_id = ? AND m.id > ?
+                    SELECT m.id, m.conversation_id, m.sender_id, m.reply_to_id, m.content, m.message_type,
+                           m.status, m.created_at, m.edited_at, m.group_key_version, m.encryption_nonce
+                    FROM public.messages m JOIN public.conversation_members cm
+                        ON cm.conversation_id = m.conversation_id
+                    WHERE m.conversation_id = ? AND cm.user_id = ? AND m.id > cm.cleared_through_message_id
                       AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
-                          WHERE h.message_id = m.id AND h.user_id = ?)
-                    """ + cursor + " ORDER BY created_at DESC, id DESC LIMIT ?";
+                          WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                    """ + VISIBLE_MESSAGE + cursor + " ORDER BY m.created_at DESC, m.id DESC LIMIT ?";
             List<Map<String, Object>> descending = beforeId == null
-                    ? rows(connection, sql, conversationId, clearedThrough, currentUserId, limit + 1)
-                    : rows(connection, sql, conversationId, clearedThrough, currentUserId,
+                    ? rows(connection, sql, conversationId, currentUserId, limit + 1)
+                    : rows(connection, sql, conversationId, currentUserId,
                             beforeId, conversationId, limit + 1);
             boolean hasMore = descending.size() > limit;
             if (hasMore) descending.removeLast();
@@ -309,16 +347,25 @@ public final class ChatRepository {
                               Set<Long> recipients) { }
 
     public SentMessage sendMessage(long conversationId, Long replyToId, String content, UUID requestId) throws SQLException {
-        if (content == null || content.isBlank() || content.length() > 10000)
+        return sendMessage(conversationId, replyToId, content, requestId, null, null);
+    }
+
+    public SentMessage sendMessage(long conversationId, Long replyToId, String content, UUID requestId,
+                                   Long keyVersion, String nonce) throws SQLException {
+        if (content == null || content.isBlank() || content.length() > (keyVersion == null ? 10000 : 54000))
             throw new IllegalArgumentException("Message must contain 1 to 10000 characters");
         try (Connection connection = config.openConnection()) {
             connection.setAutoCommit(false);
             try {
+                var group = rows(connection, """
+                        SELECT key_version FROM public.group_details WHERE conversation_id = ? FOR UPDATE
+                        """, conversationId);
                 requireMember(connection, conversationId);
                 if (requestId != null) {
                     lockRequest(connection, requestId);
                     var existing = rows(connection, """
-                            SELECT id, conversation_id, sender_id, reply_to_id, content, created_at
+                            SELECT id, conversation_id, sender_id, reply_to_id, content, created_at,
+                                   message_type, status, edited_at, group_key_version, encryption_nonce
                             FROM public.messages WHERE sender_id = ? AND client_request_id = ?
                             """, currentUserId, requestId);
                     if (!existing.isEmpty()) {
@@ -330,16 +377,28 @@ public final class ChatRepository {
                     }
                 }
                 requireDirectNotBlocked(connection, conversationId);
+                long activeVersion = group.isEmpty() ? 0 : ((Number) group.getFirst().get("key_version")).longValue();
+                if (!group.isEmpty() ? activeVersion == 0 || keyVersion == null || keyVersion != activeVersion
+                        : keyVersion != null || nonce != null)
+                    throw new IllegalArgumentException("Message must use the current group key");
+                if (activeVersion > 0 && needsRekey(connection, conversationId, activeVersion))
+                    throw new IllegalArgumentException("Group membership changed. Refresh the group key and retry.");
+                if (keyVersion != null && (nonce == null || nonce.length() != 16
+                        || java.util.Base64.getDecoder().decode(nonce).length != 12
+                        || java.util.Base64.getDecoder().decode(content).length <= 16))
+                    throw new IllegalArgumentException("Invalid encrypted message");
                 if (replyToId != null && rows(connection,
                         "SELECT id FROM public.messages WHERE id = ? AND conversation_id = ?",
                         replyToId, conversationId).isEmpty())
                     throw new IllegalArgumentException("Reply target is outside this conversation");
                 Map<String, Object> message = rows(connection, """
-                        INSERT INTO public.messages (conversation_id, sender_id, reply_to_id, content, client_request_id)
-                        VALUES (?, ?, ?, ?, ?)
+                        INSERT INTO public.messages (conversation_id, sender_id, reply_to_id, content, client_request_id,
+                                                     group_key_version, encryption_nonce)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                             RETURNING id, conversation_id, sender_id, reply_to_id, content,
-                                      message_type, status, created_at, edited_at
-                        """, conversationId, currentUserId, replyToId, content.strip(), requestId).getFirst();
+                                      message_type, status, created_at, edited_at, group_key_version, encryption_nonce
+                        """, conversationId, currentUserId, replyToId, content.strip(), requestId,
+                        keyVersion, nonce).getFirst();
                 execute(connection, "UPDATE public.conversations SET updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?",
                         conversationId);
                 Set<Long> recipients = conversationMemberIds(connection, conversationId);
@@ -360,6 +419,8 @@ public final class ChatRepository {
         event.put("replyToId", row.get("reply_to_id"));
         event.put("messageType", row.get("message_type"));
         event.put("content", row.get("content"));
+        event.put("groupKeyVersion", row.get("group_key_version"));
+        event.put("encryptionNonce", row.get("encryption_nonce"));
         event.put("status", row.get("status"));
         event.put("createdAt", row.get("created_at"));
         event.put("editedAt", row.get("edited_at"));
@@ -586,6 +647,11 @@ public final class ChatRepository {
     public record CreatedGroup(long id, boolean created) { }
 
     public CreatedGroup createGroup(String name, String description, List<Long> memberIds, UUID requestId) throws SQLException {
+        return createGroup(name, description, memberIds, requestId, null);
+    }
+
+    public CreatedGroup createGroup(String name, String description, List<Long> memberIds, UUID requestId,
+                                    KeyRotation rotation) throws SQLException {
         if (name == null || name.isBlank() || name.length() > 100)
             throw new IllegalArgumentException("Group name must contain 1 to 100 characters");
         if (memberIds == null || memberIds.stream().distinct().noneMatch(id -> id != currentUserId))
@@ -618,11 +684,13 @@ public final class ChatRepository {
                 for (long memberId : memberIds.stream().distinct().toList()) {
                     if (memberId == currentUserId) continue;
                     requireAvailableUser(connection, memberId);
+                    requireFriend(connection, memberId);
                     execute(connection, """
                             INSERT INTO public.conversation_members (conversation_id, user_id)
                             VALUES (?, ?)
                             """, id, memberId);
                 }
+                rotateGroupKey(connection, id, 0, rotation);
                 connection.commit();
                 return new CreatedGroup(id, true);
             } catch (SQLException | RuntimeException error) {
@@ -650,12 +718,177 @@ public final class ChatRepository {
         }
     }
 
+    public record KeyRotation(long expectedVersion, Map<Long, String> envelopes) { }
+    public record MembershipChange(Set<Long> recipients, String groupName) { }
+
+    private void requireFriend(Connection connection, long userId) throws SQLException {
+        if (rows(connection, """
+                SELECT id FROM public.friendships
+                WHERE user_a_id = LEAST(CAST(? AS BIGINT), CAST(? AS BIGINT))
+                  AND user_b_id = GREATEST(CAST(? AS BIGINT), CAST(? AS BIGINT))
+                  AND status = 'ACCEPTED' FOR SHARE
+                """, currentUserId, userId, currentUserId, userId).isEmpty())
+            throw new IllegalArgumentException("Chỉ có thể mời bạn bè vào nhóm.");
+    }
+
+    private static boolean needsRekey(Connection connection, long conversationId, long version) throws SQLException {
+        return version > 0 && !rows(connection, """
+                SELECT 1 FROM public.chat_group_key_envelopes e
+                WHERE e.conversation_id = ? AND e.key_version = ?
+                  AND NOT EXISTS (SELECT 1 FROM public.conversation_members cm
+                      WHERE cm.conversation_id = e.conversation_id AND cm.user_id = e.user_id
+                        AND cm.left_at IS NULL)
+                LIMIT 1
+                """, conversationId, version).isEmpty();
+    }
+
+    private MembershipChange membershipNotice(Connection connection, long conversationId, long target,
+                                               String action) throws SQLException {
+        var actorName = rows(connection, "SELECT display_name FROM public.users WHERE id = ?", currentUserId)
+                .getFirst().get("display_name");
+        var targetName = rows(connection, "SELECT display_name FROM public.users WHERE id = ?", target)
+                .getFirst().get("display_name");
+        String message = switch (action) {
+            case "ADD" -> actorName + " đã thêm " + targetName + " vào nhóm.";
+            case "REMOVE" -> actorName + " đã xóa " + targetName + " khỏi nhóm.";
+            default -> actorName + " đã rời nhóm.";
+        };
+        execute(connection, """
+                INSERT INTO public.messages (conversation_id, message_type, content)
+                VALUES (?, 'SYSTEM', ?)
+                """, conversationId, message);
+        execute(connection, "UPDATE public.conversations SET updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?",
+                conversationId);
+        var recipients = new java.util.HashSet<>(conversationMemberIds(connection, conversationId));
+        recipients.add(target);
+        String groupName = (String) rows(connection,
+                "SELECT name FROM public.group_details WHERE conversation_id = ?", conversationId)
+                .getFirst().get("name");
+        return new MembershipChange(Set.copyOf(recipients), groupName);
+    }
+
+    public List<Map<String, Object>> initialGroupKeyRecipients(List<Long> memberIds) throws SQLException {
+        if (memberIds.size() > 500) throw new IllegalArgumentException("Too many group members");
+        Set<Long> ids = new java.util.LinkedHashSet<>(memberIds);
+        ids.add(currentUserId);
+        try (Connection connection = config.openConnection()) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+            var result = rows(connection, """
+                    SELECT u.id AS user_id, k.public_key FROM public.users u
+                    LEFT JOIN public.chat_user_public_keys k ON k.user_id = u.id
+                    WHERE u.role = 'USER' AND u.status = 'ACTIVE' AND u.id IN (
+                    """ + placeholders + ") ORDER BY u.id", ids.toArray());
+            if (result.size() != ids.size()) throw new IllegalArgumentException("Group member unavailable");
+            return result;
+        }
+    }
+
+    public Map<String, Object> groupKeyState(long conversationId) throws SQLException {
+        try (Connection connection = config.openConnection()) {
+            connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            connection.setAutoCommit(false);
+            long version = groupVersion(connection, conversationId, false);
+            var envelopes = rows(connection, """
+                    SELECT key_version, wrapped_key FROM public.chat_group_key_envelopes
+                    WHERE conversation_id = ? AND user_id = ? ORDER BY key_version
+                    """, conversationId, currentUserId);
+            if (envelopes.isEmpty()) requireMember(connection, conversationId);
+            boolean rekeyRequired = needsRekey(connection, conversationId, version);
+            connection.commit();
+            return Map.of("keyVersion", version, "envelopes", envelopes,
+                    "rekeyRequired", rekeyRequired);
+        }
+    }
+
+    public Map<String, Object> groupKeyRecipients(long conversationId, Long addedUserId) throws SQLException {
+        try (Connection connection = config.openConnection()) {
+            connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            connection.setAutoCommit(false);
+            long version = groupVersion(connection, conversationId, false);
+            if (addedUserId == null && needsRekey(connection, conversationId, version)) {
+                requireMember(connection, conversationId);
+            } else {
+                requireGroupAdmin(connection, conversationId);
+            }
+            if (addedUserId != null) requireFriend(connection, addedUserId);
+            var recipients = rows(connection, """
+                    SELECT u.id AS user_id, k.public_key FROM public.users u
+                    LEFT JOIN public.chat_user_public_keys k ON k.user_id = u.id
+                    WHERE u.id IN (
+                        SELECT user_id FROM public.conversation_members
+                        WHERE conversation_id = ? AND left_at IS NULL
+                    ) OR u.id = CAST(? AS BIGINT)
+                    ORDER BY u.id
+                    """, conversationId, addedUserId);
+            connection.commit();
+            return Map.of("keyVersion", version, "recipients", recipients);
+        }
+    }
+
+    public void initializeGroupKey(long conversationId, KeyRotation rotation) throws SQLException {
+        if (rotation == null) throw new IllegalArgumentException("A group key is required");
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                long version = groupVersion(connection, conversationId, true);
+                if (version == 0) requireGroupAdmin(connection, conversationId);
+                else if (needsRekey(connection, conversationId, version)) requireMember(connection, conversationId);
+                else throw new IllegalArgumentException("The current group key is already active");
+                rotateGroupKey(connection, conversationId, version, rotation);
+                connection.commit();
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    private static long groupVersion(Connection connection, long conversationId, boolean lock)
+            throws SQLException {
+        var found = rows(connection, "SELECT key_version FROM public.group_details WHERE conversation_id = ?"
+                + (lock ? " FOR UPDATE" : ""), conversationId);
+        if (found.isEmpty()) throw new IllegalArgumentException("Group unavailable");
+        return ((Number) found.getFirst().get("key_version")).longValue();
+    }
+
+    private static void rotateGroupKey(Connection connection, long conversationId, long version,
+                                       KeyRotation rotation) throws SQLException {
+        if (rotation == null && version == 0) return;
+        if (rotation == null || rotation.expectedVersion() != version)
+            throw new IllegalArgumentException("Group key has changed. Reload the group and retry.");
+        var envelopes = rotation.envelopes();
+        if (envelopes == null || !envelopes.keySet().equals(conversationMemberIds(connection, conversationId)))
+            throw new IllegalArgumentException("Group key recipients must match the active members");
+        long next = Math.incrementExact(version);
+        execute(connection, """
+                INSERT INTO public.chat_group_key_versions (conversation_id, key_version) VALUES (?, ?)
+                """, conversationId, next);
+        for (var envelope : envelopes.entrySet()) {
+            String wrapped = envelope.getValue();
+            if (wrapped == null || wrapped.length() != 512
+                    || java.util.Base64.getDecoder().decode(wrapped).length != 384)
+                throw new IllegalArgumentException("Invalid wrapped group key");
+            execute(connection, """
+                    INSERT INTO public.chat_group_key_envelopes
+                        (conversation_id, key_version, user_id, wrapped_key) VALUES (?, ?, ?, ?)
+                    """, conversationId, next, envelope.getKey(), wrapped);
+        }
+        execute(connection, "UPDATE public.group_details SET key_version = ? WHERE conversation_id = ?",
+                next, conversationId);
+    }
+
     public void addGroupMember(long conversationId, long userId) throws SQLException {
+        addGroupMember(conversationId, userId, null);
+    }
+
+    public MembershipChange addGroupMember(long conversationId, long userId, KeyRotation rotation) throws SQLException {
         if (userId == currentUserId) throw new IllegalArgumentException("You are already in this group");
         try (Connection connection = config.openConnection()) {
             connection.setAutoCommit(false);
             try {
+                long version = groupVersion(connection, conversationId, true);
                 requireGroupAdmin(connection, conversationId);
+                requireFriend(connection, userId);
                 if (rows(connection, """
                         SELECT id FROM public.users WHERE id = ? AND role = 'USER' AND status = 'ACTIVE'
                         """, userId).isEmpty()) throw new IllegalArgumentException("Group member unavailable");
@@ -676,7 +909,10 @@ public final class ChatRepository {
                             VALUES (?, ?)
                             """, conversationId, userId);
                 }
+                rotateGroupKey(connection, conversationId, version, rotation);
+                MembershipChange change = membershipNotice(connection, conversationId, userId, "ADD");
                 connection.commit();
+                return change;
             } catch (SQLException | RuntimeException error) {
                 connection.rollback();
                 throw error;
@@ -685,14 +921,32 @@ public final class ChatRepository {
     }
 
     public void removeGroupMember(long conversationId, long userId) throws SQLException {
+        removeGroupMember(conversationId, userId, null);
+    }
+
+    public MembershipChange removeGroupMember(long conversationId, long userId, KeyRotation rotation) throws SQLException {
         try (Connection connection = config.openConnection()) {
-            requireGroupAdmin(connection, conversationId);
-            int count = execute(connection, """
-                    UPDATE public.conversation_members SET left_at = CURRENT_TIMESTAMP(3)
-                    WHERE conversation_id = ? AND user_id = ? AND member_role <> 'OWNER'
-                      AND left_at IS NULL
-                    """, conversationId, userId);
-            if (count == 0) throw new IllegalArgumentException("Member unavailable");
+            connection.setAutoCommit(false);
+            try {
+                long version = groupVersion(connection, conversationId, true);
+                boolean leaving = userId == currentUserId;
+                if (!leaving) requireGroupAdmin(connection, conversationId);
+                int count = execute(connection, """
+                        UPDATE public.conversation_members SET left_at = CURRENT_TIMESTAMP(3)
+                        WHERE conversation_id = ? AND user_id = ? AND member_role <> 'OWNER'
+                          AND left_at IS NULL
+                        """, conversationId, userId);
+                if (count == 0) throw new IllegalArgumentException(leaving
+                        ? "Chủ nhóm không thể rời nhóm." : "Không thể xóa thành viên này.");
+                if (!leaving) rotateGroupKey(connection, conversationId, version, rotation);
+                MembershipChange change = membershipNotice(connection, conversationId, userId,
+                        leaving ? "LEAVE" : "REMOVE");
+                connection.commit();
+                return change;
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
         }
     }
 

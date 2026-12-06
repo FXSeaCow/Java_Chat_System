@@ -25,7 +25,9 @@ public final class GroupManagementPanel extends JPanel {
     private final JLabel membersTitle = GroupUi.section("Thành viên");
     private final JComboBox<User> candidates = new JComboBox<>();
     private final Map<Long, User> users = new LinkedHashMap<>();
+    private List<User> friends = List.of();
     private List<ConversationMember> members = List.of();
+    private long currentUserId;
     private Consumer<Long> groupSelectedListener = ignored -> { };
     private Consumer<GroupUpdateRequest> updateListener = ignored -> { };
     private Consumer<MemberRemoveRequest> removeListener = ignored -> { };
@@ -99,8 +101,17 @@ public final class GroupManagementPanel extends JPanel {
     }
 
     public void setGroups(List<GroupDetails> values) {
+        GroupDetails selected = (GroupDetails) groups.getSelectedItem();
         groups.removeAllItems();
         if (values != null) values.forEach(groups::addItem);
+        if (selected != null && values != null) values.stream()
+                .filter(group -> group.conversationId() == selected.conversationId()).findFirst()
+                .ifPresent(groups::setSelectedItem);
+    }
+    public void setCurrentUserId(long userId) { currentUserId = userId; }
+    public void setFriends(List<User> values) {
+        friends = List.copyOf(values);
+        refreshCandidates();
     }
     public void setUsers(List<User> values) {
         users.clear();
@@ -120,7 +131,7 @@ public final class GroupManagementPanel extends JPanel {
 
     private void selectGroup() {
         GroupDetails details = (GroupDetails) groups.getSelectedItem();
-        if (details == null) { name.setText(""); description.setText(""); return; }
+        if (details == null) { name.setText(""); description.setText(""); setMembers(List.of()); return; }
         name.setText(details.name());
         description.setText(details.description() == null ? "" : details.description());
         groupSelectedListener.accept(details.conversationId());
@@ -143,9 +154,15 @@ public final class GroupManagementPanel extends JPanel {
     /** Only users who are not in the group yet can be added. */
     private void refreshCandidates() {
         candidates.removeAllItems();
-        for (User user : users.values()) {
+        if (!canManageMembers()) return;
+        for (User user : friends) {
             if (members.stream().noneMatch(member -> member.userId() == user.id())) candidates.addItem(user);
         }
+    }
+
+    private boolean canManageMembers() {
+        return members.stream().anyMatch(member -> member.userId() == currentUserId
+                && member.role() != MemberRole.MEMBER);
     }
 
     private void rebuildMembers() {
@@ -203,26 +220,34 @@ public final class GroupManagementPanel extends JPanel {
         gc.insets = new Insets(0, 8, 0, 0);
         if (member.role() == MemberRole.OWNER) {
             actions.add(GroupUi.badge(roleLabel(MemberRole.OWNER)), gc);
-        } else {
+        } else if (member.userId() == currentUserId) {
+            actions.add(GroupUi.badge(roleLabel(member.role())), gc);
+            GroupUi.Btn leave = new GroupUi.Btn("Rời nhóm", GroupUi.Kind.DANGER);
+            leave.addActionListener(event -> GroupUi.confirm(this, "Rời nhóm", "Bạn muốn rời nhóm chat này?",
+                    "Rời nhóm", () -> removeListener.accept(
+                            new MemberRemoveRequest(member.conversationId(), currentUserId))));
+            actions.add(leave, gc);
+        } else if (canManageMembers()) {
             JComboBox<MemberRole> role = new JComboBox<>(new MemberRole[] {MemberRole.MEMBER, MemberRole.ADMIN});
             role.setPrototypeDisplayValue(MemberRole.ADMIN);
             GroupUi.Round roleBox = GroupUi.comboBox(role,
                     value -> value instanceof MemberRole r ? roleLabel(r) : "");
             role.setSelectedItem(member.role());
+            role.setEnabled(members.stream().anyMatch(item -> item.userId() == currentUserId
+                    && item.role() == MemberRole.OWNER));
             role.addActionListener(event -> {
                 MemberRole selected = (MemberRole) role.getSelectedItem();
                 if (selected != member.role())
                     roleListener.accept(new MemberRoleUpdateRequest(member.conversationId(), member.userId(), selected));
             });
             GroupUi.Btn remove = new GroupUi.Btn("Xóa", GroupUi.Kind.DANGER);
-            remove.addActionListener(event -> {
-                int answer = JOptionPane.showConfirmDialog(this, "Xóa " + display + " khỏi nhóm?",
-                        "Xóa thành viên", JOptionPane.YES_NO_OPTION);
-                if (answer == JOptionPane.YES_OPTION)
-                    removeListener.accept(new MemberRemoveRequest(member.conversationId(), member.userId()));
-            });
+            remove.addActionListener(event -> GroupUi.confirm(this, "Xóa thành viên", "Xóa " + display + " khỏi nhóm?",
+                    "Xóa thành viên", () -> removeListener.accept(
+                            new MemberRemoveRequest(member.conversationId(), member.userId()))));
             actions.add(roleBox, gc);
             actions.add(remove, gc);
+        } else {
+            actions.add(GroupUi.badge(roleLabel(member.role())), gc);
         }
         row.add(actions, BorderLayout.EAST);
         return row;
