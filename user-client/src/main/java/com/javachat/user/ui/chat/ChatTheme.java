@@ -15,4 +15,19 @@ public final class ChatTheme {
     public static final Color NAVY = new Color(22, 65, 70);
 
     private ChatTheme() { }
+
+    /** Linear blend of two colors: t = 0 gives a, t = 1 gives b. */
+    public static Color mix(Color a, Color b, float t) {
+        float k = Math.max(0f, Math.min(1f, t));
+        return new Color(
+                Math.round(a.getRed() + (b.getRed() - a.getRed()) * k),
+                Math.round(a.getGreen() + (b.getGreen() - a.getGreen()) * k),
+                Math.round(a.getBlue() + (b.getBlue() - a.getBlue()) * k));
+    }
+
+    /** Same color with a different alpha (0-255). */
+    public static Color alpha(Color color, int alpha) {
+        return new Color(color.getRed(), color.getGreen(), color.getBlue(),
+                Math.max(0, Math.min(255, alpha)));
+    }
 }

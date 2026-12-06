@@ -32,6 +32,23 @@ mvn -pl server exec:java -Dexec.mainClass=com.javachat.server.database.DatabaseC
 
 ## Chạy backend và frontend
 
+### Mã hóa nhóm chat (JC-112)
+
+Chạy `database/migrations/JC-112-group-encryption.sql` một lần sau khi đã có
+schema hiện tại, kể cả khi vừa tạo database bằng `database/schema.sql`.
+Migration chỉ thêm cấu trúc lưu khóa và metadata, giữ nguyên nội dung tin nhắn cũ.
+Cập nhật cả server và desktop client trước khi gửi tin nhóm.
+
+Mỗi thành viên cần đăng nhập bằng client mới để đăng ký khóa công khai trước khi
+được thêm vào nhóm mã hóa. Với nhóm có sẵn, chủ nhóm hoặc quản trị viên khởi tạo
+khóa khi gửi tin mới đầu tiên hoặc đổi thành viên. Lịch sử nhóm đã rời vẫn có thể
+đọc trên thiết bị giữ khóa tương ứng.
+
+Client lưu khóa riêng trong thư mục `.java-chat/identities` của người dùng hệ
+điều hành. Nếu đổi mật khẩu tài khoản, nhập mật khẩu cũ khi client yêu cầu mở
+khóa nhóm. Mất file khóa hoặc mật khẩu mở khóa sẽ mất khả năng giải mã lịch sử
+đã mã hóa trên thiết bị đó. Tính năng hỗ trợ một thiết bị cho mỗi tài khoản.
+
 ### CMD trong VS Code
 
 Trong VS Code, chọn **Terminal → New Terminal**, đổi terminal mặc định sang **Command Prompt (CMD)** và mở terminal tại thư mục gốc của dự án. Tạo `config.properties` nếu chưa có, rồi điền thông tin cơ sở dữ liệu theo mục trên:
