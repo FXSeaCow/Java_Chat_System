@@ -101,6 +101,8 @@ public final class ChatPanel extends JPanel {
             g.dispose();
         }
     };
+    private final JLabel blockedNotice = new JLabel("Không thể nhắn tin 1-1 vì tài khoản này đã bị chặn.");
+    private boolean conversationBlocked;
     private final JButton sendButton = new SendButton();
     private final JButton loadOlder = new JButton("Tải tin nhắn cũ");
     private final JLabel empty = new JLabel("Chưa có tin nhắn. Hãy bắt đầu cuộc trò chuyện!", SwingConstants.CENTER);
@@ -212,6 +214,16 @@ public final class ChatPanel extends JPanel {
         updateSendState();
     }
 
+    public void setConversationBlocked(long conversationId, boolean blocked) {
+        if (conversationId != conversationId()) return;
+        conversationBlocked = blocked;
+        composer.setEditable(!blocked);
+        blockedNotice.setVisible(blocked);
+        updateSendState();
+        footer.revalidate();
+        footer.repaint();
+    }
+
     public void setLoadOlderListener(LongConsumer listener) {
         loadOlderListener = listener == null ? ignored -> { } : listener;
     }
@@ -267,6 +279,9 @@ public final class ChatPanel extends JPanel {
         boolean changed = conversationId() != item.conversation().id();
         conversation = item;
         if (changed) {
+            conversationBlocked = false;
+            composer.setEditable(true);
+            blockedNotice.setVisible(false);
             selectingMessages = false;
             selectedMessageIds.clear();
             updateSelectionBar();
@@ -463,6 +478,11 @@ public final class ChatPanel extends JPanel {
         JPanel footer = new JPanel(new BorderLayout());
         footer.setBackground(CANVAS);
         footer.setBorder(BorderFactory.createEmptyBorder(10, 18, 16, 18));
+        blockedNotice.setForeground(DANGER);
+        blockedNotice.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+        blockedNotice.setBorder(BorderFactory.createEmptyBorder(0, 4, 8, 0));
+        blockedNotice.setVisible(false);
+        footer.add(blockedNotice, BorderLayout.NORTH);
         Bubble input = new Bubble(INPUT, 24);
         input.setLayout(new BorderLayout(6, 0));
         input.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
@@ -521,7 +541,8 @@ public final class ChatPanel extends JPanel {
     }
 
     private void updateSendState() {
-        sendButton.setEnabled(conversation != null && sendListener != null && !composer.getText().isBlank());
+        sendButton.setEnabled(conversation != null && sendListener != null
+                && !conversationBlocked && !composer.getText().isBlank());
     }
 
     private void requestAiSuggestion() {
@@ -565,7 +586,7 @@ public final class ChatPanel extends JPanel {
     }
 
     private void sendMessage() {
-        if (conversation == null || sendListener == null) return;
+        if (conversation == null || sendListener == null || conversationBlocked) return;
         String content = composer.getText().strip();
         if (content.isEmpty()) return;
         MessageSendRequest request = new MessageSendRequest(conversationId(), UUID.randomUUID(), null,

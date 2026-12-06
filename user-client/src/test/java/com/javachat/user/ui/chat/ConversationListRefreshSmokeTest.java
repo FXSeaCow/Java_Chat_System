@@ -5,6 +5,9 @@ import com.javachat.shared.model.Conversation;
 import com.javachat.shared.model.ConversationType;
 
 import javax.swing.SwingUtilities;
+import javax.swing.JTextField;
+import java.awt.Component;
+import java.awt.Container;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,6 +36,15 @@ public final class ConversationListRefreshSmokeTest {
             selections.clear();
             panel.setConversations(List.of(summary("2026-11-30T00:00:02Z")));
             require(selections.isEmpty(), "refresh displaced another screen");
+
+            JTextField search = find(panel, JTextField.class);
+            search.setText("không khớp");
+            selections.clear();
+            panel.selectConversation(7L);
+            require(search.getText().isEmpty() && !selections.isEmpty()
+                    && selections.getLast() != null
+                    && selections.getLast().conversation().id() == 7L,
+                    "opening a friend's chat must reveal a conversation hidden by the list search");
         });
         System.out.println("ConversationListRefreshSmokeTest passed");
     }
@@ -45,5 +57,15 @@ public final class ConversationListRefreshSmokeTest {
 
     private static void require(boolean condition, String detail) {
         if (!condition) throw new AssertionError(detail);
+    }
+
+    private static <T extends Component> T find(Component root, Class<T> type) {
+        if (type.isInstance(root)) return type.cast(root);
+        if (root instanceof Container container)
+            for (Component child : container.getComponents()) {
+                try { return find(child, type); }
+                catch (IllegalStateException ignored) { }
+            }
+        throw new IllegalStateException("Component not found: " + type.getSimpleName());
     }
 }

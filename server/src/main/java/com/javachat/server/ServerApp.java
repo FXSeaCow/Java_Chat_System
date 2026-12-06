@@ -340,12 +340,38 @@ public final class ServerApp {
                     respond(exchange, 200, payload);
                 }
                 case "/api/friend-requests" -> {
-                    repository.requestFriend(number(body, "addresseeId"));
+                    long addresseeId = number(body, "addresseeId");
+                    repository.requestFriend(addresseeId);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_RECEIVED_EVENT,
+                            Map.of("userId", userId), Set.of(addresseeId));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/friends/remove" -> {
+                    long otherUserId = number(body, "userId");
+                    repository.removeFriend(otherUserId);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId, "status", "REMOVED"), Set.of(userId, otherUserId));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/friends/block" -> {
+                    long otherUserId = number(body, "userId");
+                    repository.blockUser(otherUserId);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId, "status", "BLOCKED"), Set.of(userId, otherUserId));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/friends/unblock" -> {
+                    long otherUserId = number(body, "userId");
+                    repository.unblockUser(otherUserId);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId, "status", "UNBLOCKED"), Set.of(userId, otherUserId));
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/friend-requests/respond" -> {
-                    repository.respondFriend(number(body, "friendshipId"),
+                    long requesterId = repository.respondFriend(number(body, "friendshipId"),
                             Boolean.TRUE.equals(body.get("accept")));
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId), Set.of(requesterId));
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/groups" -> {
@@ -387,9 +413,11 @@ public final class ServerApp {
             respond(exchange, 400, Map.of("error", error.getMessage()));
         } catch (SQLException error) {
             System.err.println("Database error SQLSTATE " + error.getSQLState());
-            respond(exchange, "23505".equals(error.getSQLState()) ? 409 : 500,
-                    Map.of("error", "23505".equals(error.getSQLState())
-                            ? "Email hoặc tên đăng nhập đã được sử dụng." : "Database operation failed"));
+            boolean duplicate = "23505".equals(error.getSQLState());
+            String message = duplicate && "/api/friend-requests".equals(exchange.getRequestURI().getPath())
+                    ? "Đã là bạn bè hoặc có lời mời kết bạn đang chờ."
+                    : duplicate ? "Email hoặc tên đăng nhập đã được sử dụng." : "Database operation failed";
+            respond(exchange, duplicate ? 409 : 500, Map.of("error", message));
         } catch (RuntimeException error) {
             System.err.println("API error: " + error.getClass().getSimpleName());
             respond(exchange, 500, Map.of("error", "Server operation failed"));

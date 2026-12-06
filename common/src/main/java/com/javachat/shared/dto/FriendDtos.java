@@ -18,17 +18,24 @@ public final class FriendDtos {
             List<User> friends,
             List<Friendship> incomingRequests,
             List<Friendship> outgoingRequests,
-            List<Long> onlineFriendIds) {
+            List<Long> onlineFriendIds,
+            List<User> blockedUsers) {
         public FriendListResponse {
             friends = friends == null ? List.of() : List.copyOf(friends);
             incomingRequests = incomingRequests == null ? List.of() : List.copyOf(incomingRequests);
             outgoingRequests = outgoingRequests == null ? List.of() : List.copyOf(outgoingRequests);
             onlineFriendIds = onlineFriendIds == null ? List.of() : List.copyOf(onlineFriendIds);
+            blockedUsers = blockedUsers == null ? List.of() : List.copyOf(blockedUsers);
+        }
+
+        public FriendListResponse(List<User> friends, List<Friendship> incomingRequests,
+                                  List<Friendship> outgoingRequests, List<Long> onlineFriendIds) {
+            this(friends, incomingRequests, outgoingRequests, onlineFriendIds, List.of());
         }
 
         public FriendListResponse(List<User> friends, List<Friendship> incomingRequests,
                                   List<Friendship> outgoingRequests) {
-            this(friends, incomingRequests, outgoingRequests, List.of());
+            this(friends, incomingRequests, outgoingRequests, List.of(), List.of());
         }
     }
 

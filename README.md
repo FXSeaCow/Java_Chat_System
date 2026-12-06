@@ -42,6 +42,8 @@ copy config.properties.example config.properties
 
 Build một lần trước khi chạy ba ứng dụng:
 
+Đóng các cửa sổ E-Chat đang chạy trước khi build lại; Windows có thể khóa JAR `common` cũ.
+
 ```cmd
 mvn -q package -DskipTests
 ```
@@ -49,19 +51,19 @@ mvn -q package -DskipTests
 Mở ba terminal CMD trong VS Code. Chạy backend ở terminal thứ nhất:
 
 ```cmd
-java -cp "server\target\classes;server\target\dependency\*" com.javachat.server.ServerApp
+java -cp "server\target\classes;common\target\classes;server\target\dependency\*" com.javachat.server.ServerApp
 ```
 
 Sau khi backend khởi động, chạy user client ở terminal thứ hai:
 
 ```cmd
-java -cp "user-client\target\classes;common\target\classes;user-client\src\main\resources" com.javachat.user.UserClientApp
+java -cp "user-client\target\classes;common\target\classes;user-client\target\dependency\*;user-client\src\main\resources" com.javachat.user.UserClientApp
 ```
 
 Chạy admin client ở terminal thứ ba:
 
 ```cmd
-java -cp "admin-client\target\classes;common\target\classes" com.javachat.admin.AdminClientApp
+java -cp "admin-client\target\classes;common\target\classes;server\target\dependency\*" com.javachat.admin.AdminClientApp
 ```
 
 Giữ cả ba terminal mở trong lúc sử dụng. Nếu đã có `config.properties`, bỏ qua lệnh `copy` để không ghi đè cấu hình.
@@ -80,6 +82,10 @@ Trong cửa sổ còn lại, chạy ứng dụng chat:
 .\run-client.ps1
 ```
 
+Khi chạy client trực tiếp bằng `java -cp` hoặc cấu hình Run của VS Code, đặt
+`common/target/classes` trước `user-client/target/dependency/*`. JAR `common` đã sao chép
+trong `target/dependency` có thể là bản cũ và gây `NoSuchMethodError` khi mở hội thoại.
+
 Client kết nối đến `http://127.0.0.1:8080` theo mặc định. Nếu đổi `server.port`
 trong `config.properties`, đặt `JAVA_CHAT_API_URL` cho client trước khi chạy,
 ví dụ `$env:JAVA_CHAT_API_URL = 'http://127.0.0.1:8081'`.
@@ -88,7 +94,7 @@ ví dụ `$env:JAVA_CHAT_API_URL = 'http://127.0.0.1:8081'`.
 
 ```powershell
 mvn -pl admin-client -am package '-DskipTests'
-java -cp 'admin-client/target/classes;common/target/classes' com.javachat.admin.AdminClientApp
+java -cp 'admin-client/target/classes;common/target/classes;server/target/dependency/*' com.javachat.admin.AdminClientApp
 ```
 
 ## Build

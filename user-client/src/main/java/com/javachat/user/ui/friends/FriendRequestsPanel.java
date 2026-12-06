@@ -59,10 +59,12 @@ public final class FriendRequestsPanel extends JPanel {
     private final JButton outgoingButton = new ActionButton("", ActionButton.Style.TAB);
     private final JButton acceptButton = new ActionButton("Chấp nhận", ActionButton.Style.PRIMARY);
     private final JButton rejectButton = new ActionButton("Từ chối", ActionButton.Style.DANGER);
+    private final JButton refreshButton = new ActionButton("Làm mới", ActionButton.Style.SECONDARY);
     private final JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
     private boolean showIncoming = true;
     private long pendingRequestId = -1;
     private Consumer<RespondRequest> respondListener;
+    private Runnable refreshListener = () -> { };
 
     public FriendRequestsPanel() {
         super(new BorderLayout(0, 20));
@@ -79,7 +81,12 @@ public final class FriendRequestsPanel extends JPanel {
         count.setForeground(MUTED);
         count.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         headingRow.add(title, BorderLayout.WEST);
-        headingRow.add(count, BorderLayout.EAST);
+        JPanel headerActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        headerActions.setOpaque(false);
+        headerActions.add(count);
+        refreshButton.addActionListener(event -> refreshListener.run());
+        headerActions.add(refreshButton);
+        headingRow.add(headerActions, BorderLayout.EAST);
         header.add(headingRow, BorderLayout.NORTH);
         JPanel tabs = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         tabs.setOpaque(false);
@@ -146,6 +153,10 @@ public final class FriendRequestsPanel extends JPanel {
     public void setRespondRequestListener(Consumer<RespondRequest> listener) {
         respondListener = listener;
         updateActions();
+    }
+
+    public void setRefreshListener(Runnable listener) {
+        refreshListener = listener == null ? () -> { } : listener;
     }
 
     /** Re-enable a request after the application reports a failed response. */
