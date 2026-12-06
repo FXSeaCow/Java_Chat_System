@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
+import com.javachat.user.ui.EChatDialog;
 
 /** UI-only people finder. Network search and friend requests are supplied through callbacks. */
 public final class PeopleSearchPanel extends JPanel {
@@ -156,11 +157,10 @@ public final class PeopleSearchPanel extends JPanel {
             if (user == null) return;
             String name = user.displayName() == null || user.displayName().isBlank()
                     ? user.username() : user.displayName();
-            if (JOptionPane.showConfirmDialog(this,
+            if (EChatDialog.confirm(this, "Xác nhận chặn",
                     "Chặn " + name + "? Nếu đã kết bạn, quan hệ bạn bè sẽ bị hủy."
                             + " Hai người không thể nhắn tin 1-1.",
-                    "Xác nhận chặn", JOptionPane.YES_NO_OPTION,
-                    JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION)
+                    "Chặn", true))
                 blockUserListener.accept(user);
         });
         JScrollPane scroll = new JScrollPane(results);

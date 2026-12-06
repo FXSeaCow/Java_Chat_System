@@ -1,6 +1,7 @@
 package com.javachat.user.ui.chat;
 
 import com.javachat.shared.dto.ChatDtos.ConversationSummary;
+import com.javachat.user.ui.EChatDialog;
 import com.javachat.shared.dto.ChatDtos.MessageSendRequest;
 import com.javachat.shared.dto.AiDtos;
 import com.javachat.shared.model.ChatMessage;
@@ -18,7 +19,6 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollBar;
@@ -437,11 +437,10 @@ public final class ChatPanel extends JPanel {
             south.revalidate();
         }));
         menu.add(new PopupItem("Xóa toàn bộ lịch sử chat", () -> {
-            if (JOptionPane.showConfirmDialog(this,
+            if (EChatDialog.confirm(this, "Xác nhận xóa lịch sử",
                     "Xóa toàn bộ lịch sử hội thoại này chỉ với tài khoản của bạn?\n"
                             + "Người khác vẫn xem được tin nhắn cũ. Bạn không thể khôi phục lịch sử đã xóa.",
-                    "Xác nhận xóa lịch sử", JOptionPane.YES_NO_OPTION,
-                    JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION)
+                    "Xóa lịch sử", true))
                 clearHistoryListener.accept(item.conversation().id());
         }));
         menu.add(new PopupItem("Chọn nhiều tin nhắn", () -> setSelectingMessages(true)));
@@ -475,10 +474,9 @@ public final class ChatPanel extends JPanel {
                         && message.status() != ChatMessageStatus.DELETED)) return;
         String verb = recall ? "Thu hồi" : "Xóa phía tôi";
         String scope = recall ? "mọi thành viên sẽ không còn thấy nội dung" : "chỉ tài khoản của bạn không còn thấy tin";
-        if (JOptionPane.showConfirmDialog(this,
+        if (!EChatDialog.confirm(this, "Xác nhận " + verb.toLowerCase(),
                 verb + " " + ids.size() + " tin nhắn? Sau thao tác, " + scope + ".",
-                "Xác nhận " + verb.toLowerCase(), JOptionPane.YES_NO_OPTION,
-                JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return;
+                verb, true)) return;
         if (recall) recallMessagesListener.accept(conversationId(), ids);
         else hideMessagesListener.accept(conversationId(), ids);
         if (selectingMessages) setSelectingMessages(false);

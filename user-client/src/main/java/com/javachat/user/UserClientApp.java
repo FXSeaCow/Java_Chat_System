@@ -13,6 +13,7 @@ import com.javachat.user.net.LiveApiClient;
 import com.javachat.user.net.SocketApiClient;
 import com.javachat.user.ui.chat.MainFrame;
 import com.javachat.user.ui.auth.LoginFrame;
+import com.javachat.user.ui.EChatDialog;
 
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
@@ -158,9 +159,9 @@ public final class UserClientApp {
             frame.setPasswordChangeSucceeded();
             frame.dispose();
             showLogin();
-            JOptionPane.showMessageDialog(null,
+            EChatDialog.message(null, "E-Chat",
                     "Đã đổi mật khẩu. Vui lòng đăng nhập lại bằng mật khẩu mới.",
-                    "E-Chat", JOptionPane.INFORMATION_MESSAGE);
+                    EChatDialog.Kind.INFO);
         }));
     }
 
@@ -278,7 +279,8 @@ public final class UserClientApp {
         frame.setReportSpamListener((messageId, details) -> {
             if (api == null) {
                 current.get().reportSpam(messageId, details);
-                javax.swing.JOptionPane.showMessageDialog(frame, "Đã ghi nhận báo cáo trong demo.");
+                EChatDialog.message(frame, "E-Chat", "Đã ghi nhận báo cáo trong demo.",
+                        EChatDialog.Kind.INFO);
                 return;
             }
             CompletableFuture.runAsync(() -> {
@@ -290,7 +292,8 @@ public final class UserClientApp {
             }).whenComplete((ignored, error) -> SwingUtilities.invokeLater(() -> {
                 if (!frame.isDisplayable()) return;
                 if (error != null) showError(frame, "Không gửi được báo cáo spam.", error);
-                else javax.swing.JOptionPane.showMessageDialog(frame, "Đã gửi báo cáo spam.");
+                else EChatDialog.message(frame, "E-Chat", "Đã gửi báo cáo spam.",
+                        EChatDialog.Kind.INFO);
             }));
         });
         frame.setOpenConversationListener(item -> {
@@ -539,8 +542,8 @@ public final class UserClientApp {
                 if (!frame.isDisplayable()) return;
                 frame.dispose();
                 showLogin();
-                JOptionPane.showMessageDialog(null, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
-                        "E-Chat", JOptionPane.WARNING_MESSAGE);
+                EChatDialog.message(null, "E-Chat", "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
+                        EChatDialog.Kind.WARNING);
             }));
             frame.setReconnectListener(() -> {
                 frame.setNetworkStatus("Đang kết nối lại…", false);
@@ -709,8 +712,8 @@ public final class UserClientApp {
     private static void showError(MainFrame frame, String message, Throwable error) {
         Throwable cause = error;
         while (cause.getCause() != null) cause = cause.getCause();
-        JOptionPane.showMessageDialog(frame, message + "\n" + cause.getMessage(),
-                "E-Chat", JOptionPane.ERROR_MESSAGE);
+        EChatDialog.message(frame, "E-Chat", message + "\n" + cause.getMessage(),
+                EChatDialog.Kind.ERROR);
     }
 
     @FunctionalInterface

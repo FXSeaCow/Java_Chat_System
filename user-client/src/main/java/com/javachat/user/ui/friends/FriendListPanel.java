@@ -1,6 +1,7 @@
 package com.javachat.user.ui.friends;
 
 import com.javachat.user.ui.ActionButton;
+import com.javachat.user.ui.EChatDialog;
 
 import com.javachat.user.ui.chat.ChatTheme;
 
@@ -14,7 +15,6 @@ import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JList;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
@@ -236,30 +236,28 @@ public final class FriendListPanel extends JPanel {
     private void removeSelectedFriend() {
         User selected = list.getSelectedValue();
         if (selected == null || !canRemoveFriend) return;
-        if (JOptionPane.showConfirmDialog(this,
+        if (EChatDialog.confirm(this, "Xác nhận hủy kết bạn",
                 "Hủy kết bạn với " + name(selected) + "? Lịch sử chat vẫn được giữ lại.",
-                "Xác nhận hủy kết bạn", JOptionPane.YES_NO_OPTION,
-                JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION)
+                "Hủy kết bạn", true))
             removeFriend.accept(selected);
     }
 
     private void blockSelectedFriend() {
         User selected = list.getSelectedValue();
         if (selected == null || blockedMode || !canBlockFriend) return;
-        if (JOptionPane.showConfirmDialog(this,
+        if (EChatDialog.confirm(this, "Xác nhận chặn",
                 "Chặn " + name(selected) + " và hủy kết bạn? Hai người sẽ không thể nhắn tin 1-1."
                         + " Lịch sử chat vẫn được giữ lại.",
-                "Xác nhận chặn", JOptionPane.YES_NO_OPTION,
-                JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION)
+                "Chặn", true))
             blockFriend.accept(selected);
     }
 
     private void unblockSelectedUser() {
         User selected = list.getSelectedValue();
         if (selected == null || !blockedMode || !canUnblockUser) return;
-        if (JOptionPane.showConfirmDialog(this,
+        if (EChatDialog.confirm(this, "Xác nhận bỏ chặn",
                 "Bỏ chặn " + name(selected) + "? Hai người có thể liên hệ và kết bạn lại.",
-                "Xác nhận bỏ chặn", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION)
+                "Bỏ chặn", false))
             unblockUser.accept(selected);
     }
 
