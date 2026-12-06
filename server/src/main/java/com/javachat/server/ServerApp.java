@@ -300,6 +300,23 @@ public final class ServerApp {
             }
             ChatRepository repository = new ChatRepository(databaseConfig, userId);
             switch (path) {
+                case "/api/encryption/identity" -> {
+                    repository.registerEncryptionIdentity(string(body, "publicKey"));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/encryption/group/state" -> respond(exchange, 200,
+                        repository.groupKeyState(number(body, "conversationId")));
+                case "/api/encryption/group/initial-recipients" -> respond(exchange, 200,
+                        Map.of("keyVersion", 0, "recipients", repository.initialGroupKeyRecipients(
+                                Json.array(body.get("memberIds")).stream()
+                                        .map(value -> ((Number) value).longValue()).toList())));
+                case "/api/encryption/group/recipients" -> respond(exchange, 200,
+                        repository.groupKeyRecipients(number(body, "conversationId"),
+                                body.get("addedUserId") == null ? null : number(body, "addedUserId")));
+                case "/api/encryption/group/initialize" -> {
+                    repository.initializeGroupKey(number(body, "conversationId"), keyRotation(body));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
                 case "/api/profile/update" -> {
                     repository.updateProfile(string(body, "displayName"), optionalText(body, "avatarUrl"),
                             optionalText(body, "address"), optionalText(body, "dateOfBirth"),
@@ -333,26 +350,34 @@ public final class ServerApp {
                 case "/api/messages" -> {
                     long conversationId = number(body, "conversationId");
                     var sent = repository.sendMessage(conversationId,
-                            optionalNumber(body, "replyToId"), string(body, "content"), optionalRequestId(body));
+                            optionalNumber(body, "replyToId"), string(body, "content"), optionalRequestId(body),
+                            optionalNumber(body, "groupKeyVersion"), optionalText(body, "encryptionNonce"));
                     var payload = Map.of("id", sent.message().get("id"), "message", sent.message());
                     if (TCP_SERVER != null && !sent.recipients().isEmpty())
                         TCP_SERVER.publishMessage(sent.event(), sent.recipients());
                     respond(exchange, 200, payload);
                 }
                 case "/api/friend-requests" -> {
-                    repository.requestFriend(number(body, "addresseeId"));
+                    long addresseeId = number(body, "addresseeId");
+                    repository.requestFriend(addresseeId);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_RECEIVED_EVENT,
+                            Map.of("requesterId", userId), Set.of(addresseeId));
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/friend-requests/respond" -> {
-                    repository.respondFriend(number(body, "friendshipId"),
-                            Boolean.TRUE.equals(body.get("accept")));
+                    long friendshipId = number(body, "friendshipId");
+                    boolean accepted = Boolean.TRUE.equals(body.get("accept"));
+                    long requesterId = repository.respondFriend(friendshipId, accepted);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("friendshipId", friendshipId, "status", accepted ? "ACCEPTED" : "REJECTED"),
+                            Set.of(requesterId));
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/groups" -> {
                     var members = Json.array(body.get("memberIds")).stream()
                             .map(value -> ((Number) value).longValue()).toList();
                     var group = repository.createGroup(string(body, "name"), string(body, "description"),
-                            members, optionalRequestId(body));
+                            members, optionalRequestId(body), keyRotation(body));
                     var recipients = new java.util.HashSet<>(members);
                     recipients.remove(userId);
                     if (TCP_SERVER != null && group.created()) TCP_SERVER.publish(MessageType.GROUP_CREATED_EVENT,
@@ -365,11 +390,22 @@ public final class ServerApp {
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/groups/remove-member" -> {
-                    repository.removeGroupMember(number(body, "conversationId"), number(body, "userId"));
+                    long conversationId = number(body, "conversationId");
+                    long memberId = number(body, "userId");
+                    var change = repository.removeGroupMember(conversationId, memberId, keyRotation(body));
+                    if (TCP_SERVER != null) TCP_SERVER.publish(MessageType.GROUP_MEMBER_REMOVED_EVENT,
+                            Map.of("conversationId", conversationId, "userId", memberId,
+                                    "groupName", change.groupName(), "voluntary", memberId == userId),
+                            change.recipients());
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/groups/add-member" -> {
-                    repository.addGroupMember(number(body, "conversationId"), number(body, "userId"));
+                    long conversationId = number(body, "conversationId");
+                    long memberId = number(body, "userId");
+                    var change = repository.addGroupMember(conversationId, memberId, keyRotation(body));
+                    if (TCP_SERVER != null) TCP_SERVER.publish(MessageType.GROUP_MEMBER_ADDED_EVENT,
+                            Map.of("conversationId", conversationId, "userId", memberId,
+                                    "groupName", change.groupName()), change.recipients());
                     respond(exchange, 200, Map.of("ok", true));
                 }
                 case "/api/groups/role" -> {
@@ -435,6 +471,17 @@ public final class ServerApp {
         }
         if (required) throw new IllegalArgumentException("Missing query number: " + key);
         return null;
+    }
+
+    private static ChatRepository.KeyRotation keyRotation(Map<String, Object> body) {
+        if (body.get("rotation") == null) return null;
+        var rotation = Json.object(body.get("rotation"));
+        var envelopes = new java.util.LinkedHashMap<Long, String>();
+        Json.object(rotation.get("envelopes")).forEach((id, value) -> {
+            if (!(value instanceof String wrapped) || envelopes.putIfAbsent(Long.parseLong(id), wrapped) != null)
+                throw new IllegalArgumentException("Invalid group key envelope");
+        });
+        return new ChatRepository.KeyRotation(number(rotation, "expectedVersion"), Map.copyOf(envelopes));
     }
 
     private static long number(Map<String, Object> body, String key) {

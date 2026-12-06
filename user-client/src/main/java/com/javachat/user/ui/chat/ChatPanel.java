@@ -691,6 +691,7 @@ public final class ChatPanel extends JPanel {
         }
         if (system) {
             JLabel label = new JLabel(content(message));
+            label.putClientProperty("html.disable", true);
             label.setForeground(MUTED);
             label.setFont(new Font(Font.SANS_SERIF, Font.ITALIC, 12));
             row.add(label);
