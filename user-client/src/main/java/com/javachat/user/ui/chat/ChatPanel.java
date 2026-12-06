@@ -28,9 +28,11 @@ import javax.swing.ScrollPaneConstants;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.plaf.basic.BasicScrollBarUI;
+import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Dialog;
 import java.awt.BorderLayout;
@@ -40,6 +42,7 @@ import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.GradientPaint;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Graphics;
@@ -47,24 +50,36 @@ import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.Shape;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.geom.Area;
 import java.awt.geom.Path2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
-/** Chat detail UI. Network and history loading are supplied by MainFrame's callbacks. */
+/**
+ * Chat detail UI. Network and history loading are supplied by MainFrame's callbacks.
+ *
+ * Visual upgrades: fade/slide-in for new messages, gradient bubbles with soft shadow and
+ * "tail" corner, smooth auto-scroll, pulsing online dot, animated focus glow on the composer,
+ * animated send button, bobbing empty-state illustration, hover zoom on icons and emojis.
+ */
 public final class ChatPanel extends JPanel {
     private static final Color INK = ChatTheme.INK;
     private static final Color MUTED = ChatTheme.MUTED;
@@ -77,6 +92,7 @@ public final class ChatPanel extends JPanel {
     private static final Color SOFT_HOVER = new Color(214, 234, 227);
     private static final Color DANGER = new Color(200, 69, 69);
     private static final Color DANGER_SOFT = new Color(252, 234, 232);
+    private static final Color ONLINE = new Color(52, 199, 120);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
@@ -106,6 +122,12 @@ public final class ChatPanel extends JPanel {
     private final List<ChatMessage> messages = new ArrayList<>();
     private java.util.function.BiConsumer<Long, String> reportSpam = (id, details) -> { };
 
+    // animation state
+    private final Set<Long> freshIds = new HashSet<>();
+    private final Set<UUID> animatedPending = new HashSet<>();
+    private boolean smoothNext;
+    private Timer scrollTimer;
+
     public void setReportSpamListener(java.util.function.BiConsumer<Long, String> listener) {
         reportSpam = listener;
     }
@@ -123,8 +145,13 @@ public final class ChatPanel extends JPanel {
 
     public void updatePendingMessage(MessageSendRequest request, boolean failed, boolean confirmed) {
         UUID id = request.clientMessageId();
-        if (confirmed) pendingMessages.remove(id);
-        else pendingMessages.put(id, request);
+        if (confirmed) {
+            pendingMessages.remove(id);
+            animatedPending.remove(id);
+        } else {
+            pendingMessages.put(id, request);
+            smoothNext = true;
+        }
         if (failed) failedMessages.add(id);
         else failedMessages.remove(id);
         if (request.conversationId() == conversationId()) renderMessages();
@@ -231,6 +258,8 @@ public final class ChatPanel extends JPanel {
         conversation = item;
         if (changed) {
             messages.clear();
+            freshIds.clear();
+            animatedPending.clear();
             hasOlderHistory = false;
             historyLoading = false;
             historyLoadFailed = false;
@@ -280,11 +309,16 @@ public final class ChatPanel extends JPanel {
     /** Add a server event or an acknowledged message without duplicating its ID. */
     public void appendMessage(ChatMessage message) {
         if (message == null || message.conversationId() != conversationId()) return;
+        boolean known = messages.stream().anyMatch(existing -> existing.id() == message.id());
+        boolean own = message.senderId() != null && message.senderId() == currentUserId;
+        // own messages already animated as "pending", so only animate incoming ones
+        if (!known && !own) freshIds.add(message.id());
         messages.removeIf(existing -> existing.id() == message.id());
         messages.add(message);
         messages.sort(Comparator.comparing(ChatMessage::createdAt,
                 Comparator.nullsLast(Comparator.naturalOrder())).thenComparingLong(ChatMessage::id));
         historySearch.setMessages(messages);
+        smoothNext = true;
         renderMessages();
     }
 
@@ -293,28 +327,44 @@ public final class ChatPanel extends JPanel {
     // ------------------------------------------------------------------
 
     private JPanel createHeader(ConversationSummary item) {
-        JPanel header = new JPanel(new BorderLayout(12, 0));
+        JPanel header = new JPanel(new BorderLayout(12, 0)) {
+            @Override
+            protected void paintComponent(Graphics graphics) {
+                Graphics2D g = aa(graphics);
+                g.setPaint(new GradientPaint(0, 0, ChatTheme.MILK, getWidth(), 0,
+                        mix(ChatTheme.MILK, ChatTheme.TEAL_PALE, 0.55f)));
+                g.fillRect(0, 0, getWidth(), getHeight());
+                g.dispose();
+            }
+        };
         header.setBackground(ChatTheme.MILK);
         header.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 1, 0, BORDER),
                 BorderFactory.createEmptyBorder(11, 20, 11, 20)));
         String title = ConversationListPanel.title(item);
-        header.add(new ConversationListPanel.Avatar(title,
-                item.conversation().type() == ConversationType.GROUP, 38), BorderLayout.WEST);
+        boolean group = item.conversation().type() == ConversationType.GROUP;
+        header.add(new ConversationListPanel.Avatar(title, group, 38), BorderLayout.WEST);
         JPanel labels = new JPanel();
         labels.setOpaque(false);
         labels.setLayout(new BoxLayout(labels, BoxLayout.Y_AXIS));
         JLabel name = new JLabel(title);
         name.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
         name.setForeground(INK);
-        JLabel type = new JLabel(item.conversation().type() == ConversationType.GROUP
-                ? "● Nhóm chat" : "● Đang hoạt động");
+        name.setAlignmentX(LEFT_ALIGNMENT);
+
+        JPanel status = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        status.setOpaque(false);
+        status.setAlignmentX(LEFT_ALIGNMENT);
+        status.add(new PulseDot(group ? ChatTheme.TEAL : ONLINE));
+        JLabel type = new JLabel(group ? " Nhóm chat" : " Đang hoạt động");
         type.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
         type.setForeground(ChatTheme.TEAL_DARK);
+        status.add(type);
+
         labels.add(Box.createVerticalGlue());
         labels.add(name);
-        labels.add(Box.createVerticalStrut(2));
-        labels.add(type);
+        labels.add(Box.createVerticalStrut(1));
+        labels.add(status);
         labels.add(Box.createVerticalGlue());
         header.add(labels, BorderLayout.CENTER);
 
@@ -363,6 +413,15 @@ public final class ChatPanel extends JPanel {
             JPanel row = messageRows.get(messageId);
             if (row != null) row.scrollRectToVisible(new Rectangle(0, 0, row.getWidth(), row.getHeight()));
         });
+        // the highlight ring fades away after a moment
+        Timer clear = new Timer(2600, event -> {
+            if (focusedMessageId == messageId) {
+                focusedMessageId = -1;
+                renderPreservingPosition();
+            }
+        });
+        clear.setRepeats(false);
+        clear.start();
     }
 
     // ------------------------------------------------------------------
@@ -374,6 +433,7 @@ public final class ChatPanel extends JPanel {
         footer.setBackground(CANVAS);
         footer.setBorder(BorderFactory.createEmptyBorder(10, 18, 16, 18));
         Bubble input = new Bubble(INPUT, 24);
+        input.setShadow(true);
         input.setLayout(new BorderLayout(6, 0));
         input.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
         composer.setLineWrap(true);
@@ -408,7 +468,7 @@ public final class ChatPanel extends JPanel {
         input.add(centered(0, aiButton), BorderLayout.WEST);
         input.add(composer, BorderLayout.CENTER);
 
-        sendButton.setPreferredSize(new Dimension(34, 34));
+        sendButton.setPreferredSize(new Dimension(36, 36));
         sendButton.setToolTipText("Gửi tin nhắn");
         sendButton.addActionListener(event -> sendMessage());
         JButton emoji = new IconButton(Glyph.SMILE, "Chèn emoji");
@@ -503,6 +563,23 @@ public final class ChatPanel extends JPanel {
                 bar.setValue(previousValue + bar.getMaximum() - previousMaximum));
     }
 
+    /** Eased scroll to the bottom; re-reads the target each tick so it follows layout changes. */
+    private void smoothScrollToBottom() {
+        if (scrollTimer != null) scrollTimer.stop();
+        JScrollBar bar = scroll.getVerticalScrollBar();
+        scrollTimer = new Timer(10, event -> {
+            int target = bar.getMaximum() - bar.getVisibleAmount();
+            int diff = target - bar.getValue();
+            if (Math.abs(diff) <= 2) {
+                bar.setValue(target);
+                ((Timer) event.getSource()).stop();
+            } else {
+                bar.setValue(bar.getValue() + (int) Math.signum(diff) * Math.max(2, Math.abs(diff) / 5));
+            }
+        });
+        scrollTimer.start();
+    }
+
     private void renderMessages() {
         renderMessages(true);
     }
@@ -525,8 +602,15 @@ public final class ChatPanel extends JPanel {
             JPanel emptyRow = new JPanel(new GridBagLayout());
             emptyRow.setOpaque(false);
             emptyRow.setAlignmentX(LEFT_ALIGNMENT);
-            emptyRow.setPreferredSize(new Dimension(0, 260));
-            emptyRow.add(empty);
+            emptyRow.setPreferredSize(new Dimension(0, 300));
+            GridBagConstraints c = new GridBagConstraints();
+            c.gridx = 0;
+            c.gridy = 0;
+            c.insets = new Insets(0, 0, 10, 0);
+            emptyRow.add(new EmptyArt(), c);
+            c.gridy = 1;
+            c.insets = new Insets(0, 0, 0, 0);
+            emptyRow.add(empty, c);
             messageList.add(emptyRow);
         } else {
             LocalDate lastDay = null;
@@ -539,23 +623,30 @@ public final class ChatPanel extends JPanel {
                 }
                 JPanel row = messageRow(message);
                 messageRows.put(message.id(), row);
-                messageList.add(row);
+                messageList.add(freshIds.remove(message.id()) ? new FadeIn(row) : row);
                 messageList.add(Box.createVerticalStrut(15));
             }
         }
         for (MessageSendRequest request : pendingMessages.values()) {
             if (request.conversationId() != conversationId()) continue;
-            messageList.add(pendingRow(request));
+            JPanel row = pendingRow(request);
+            messageList.add(animatedPending.add(request.clientMessageId()) ? new FadeIn(row) : row);
             messageList.add(Box.createVerticalStrut(15));
         }
         messageList.revalidate();
         messageList.repaint();
-        if (scrollToBottom) SwingUtilities.invokeLater(() -> scroll.getVerticalScrollBar()
-                .setValue(scroll.getVerticalScrollBar().getMaximum()));
+        if (scrollToBottom) {
+            boolean smooth = smoothNext;
+            smoothNext = false;
+            SwingUtilities.invokeLater(() -> {
+                if (smooth) smoothScrollToBottom();
+                else scroll.getVerticalScrollBar().setValue(scroll.getVerticalScrollBar().getMaximum());
+            });
+        }
     }
 
     private JPanel dayLabel(LocalDate day) {
-        JPanel row = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 4));
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 6));
         row.setOpaque(false);
         row.setAlignmentX(LEFT_ALIGNMENT);
         JLabel label = new JLabel(day.equals(LocalDate.now()) ? "HÔM NAY" : DAY.format(day)) {
@@ -564,13 +655,15 @@ public final class ChatPanel extends JPanel {
                 Graphics2D g = aa(graphics);
                 g.setColor(ChatTheme.TEAL_PALE);
                 g.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
+                g.setColor(mix(ChatTheme.TEAL_PALE, ChatTheme.TEAL, 0.25f));
+                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, getHeight(), getHeight());
                 g.dispose();
                 super.paintComponent(graphics);
             }
         };
-        label.setForeground(MUTED);
+        label.setForeground(ChatTheme.TEAL_DARK);
         label.setOpaque(false);
-        label.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 12));
+        label.setBorder(BorderFactory.createEmptyBorder(5, 14, 5, 14));
         label.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
         row.add(label);
         return row;
@@ -592,10 +685,13 @@ public final class ChatPanel extends JPanel {
         }
         boolean hasFile = message.status() != ChatMessageStatus.DELETED
                 && message.messageType() == ChatMessageType.FILE && !message.attachments().isEmpty();
-        JPanel bubble = new Bubble(own && !hasFile ? BLUE : ChatTheme.MILK, 18,
+        Bubble bubble = new Bubble(own && !hasFile ? BLUE : ChatTheme.MILK, 18,
                 message.id() == focusedMessageId);
+        bubble.setTail(own ? 1 : -1);
+        bubble.setGradient(own && !hasFile);
+        bubble.setShadow(true);
         bubble.setLayout(new BoxLayout(bubble, BoxLayout.Y_AXIS));
-        bubble.setBorder(BorderFactory.createEmptyBorder(9, 13, 9, 13));
+        bubble.setBorder(BorderFactory.createEmptyBorder(9, 13, 11, 13));
         if (hasFile) {
             bubble.add(attachmentCard(message.attachments().get(0)));
         } else {
@@ -611,7 +707,7 @@ public final class ChatPanel extends JPanel {
         stack.setLayout(new BoxLayout(stack, BoxLayout.Y_AXIS));
         bubble.setAlignmentX(own ? RIGHT_ALIGNMENT : LEFT_ALIGNMENT);
         stack.add(bubble);
-        stack.add(Box.createVerticalStrut(4));
+        stack.add(Box.createVerticalStrut(3));
         stack.add(time);
         if (!own && message.senderId() != null && message.status() != ChatMessageStatus.DELETED) {
             row.add(withMessageActions(stack, message.id()));
@@ -743,6 +839,7 @@ public final class ChatPanel extends JPanel {
         Bubble bubble = failed
                 ? new Bubble(DANGER_SOFT, 18, false, DANGER)
                 : new Bubble(new Color(BLUE.getRed(), BLUE.getGreen(), BLUE.getBlue(), 185), 18);
+        bubble.setTail(1);
         bubble.setLayout(new BoxLayout(bubble, BoxLayout.Y_AXIS));
         bubble.setBorder(BorderFactory.createEmptyBorder(9, 13, 9, 13));
         bubble.add(messageText(request.content(), failed ? INK : Color.WHITE));
@@ -847,6 +944,15 @@ public final class ChatPanel extends JPanel {
         return g;
     }
 
+    /** Linear blend of two colors: t = 0 gives a, t = 1 gives b. */
+    private static Color mix(Color a, Color b, float t) {
+        float k = Math.max(0f, Math.min(1f, t));
+        return new Color(
+                Math.round(a.getRed() + (b.getRed() - a.getRed()) * k),
+                Math.round(a.getGreen() + (b.getGreen() - a.getGreen()) * k),
+                Math.round(a.getBlue() + (b.getBlue() - a.getBlue()) * k));
+    }
+
     /** Slim, rounded, track-less vertical scrollbar. */
     private static void thinScroll(JScrollPane pane) {
         pane.setBorder(null);
@@ -871,7 +977,7 @@ public final class ChatPanel extends JPanel {
             protected void paintThumb(Graphics graphics, JComponent c, Rectangle r) {
                 if (r.isEmpty() || !scrollbar.isEnabled()) return;
                 Graphics2D g = aa(graphics);
-                g.setColor(thumbColor);
+                g.setColor(isThumbRollover() || isDragging ? new Color(150, 188, 177) : thumbColor);
                 g.fillRoundRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4, 8, 8);
                 g.dispose();
             }
@@ -887,11 +993,164 @@ public final class ChatPanel extends JPanel {
         });
     }
 
+    /** Wraps a row and fades + slides it in once when it is first shown. */
+    private static final class FadeIn extends JPanel {
+        private float progress;
+        private Timer timer;
+
+        FadeIn(JComponent content) {
+            super(new BorderLayout());
+            setOpaque(false);
+            setAlignmentX(LEFT_ALIGNMENT);
+            add(content, BorderLayout.CENTER);
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+        }
+
+        @Override
+        public void addNotify() {
+            super.addNotify();
+            if (progress < 1f && timer == null) {
+                timer = new Timer(16, event -> {
+                    progress = Math.min(1f, progress + 0.07f);
+                    repaint();
+                    if (progress >= 1f) ((Timer) event.getSource()).stop();
+                });
+                timer.start();
+            }
+        }
+
+        @Override
+        public void removeNotify() {
+            if (timer != null) timer.stop();
+            super.removeNotify();
+        }
+
+        @Override
+        public void paint(Graphics graphics) {
+            if (progress >= 1f) {
+                super.paint(graphics);
+                return;
+            }
+            float eased = 1f - (1f - progress) * (1f - progress) * (1f - progress);
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setComposite(AlphaComposite.SrcOver.derive(Math.max(0.01f, eased)));
+            g.translate(0, (1f - eased) * 14f);
+            super.paint(g);
+            g.dispose();
+        }
+    }
+
+    /** Small status dot with an expanding "ping" ring. */
+    private static final class PulseDot extends JComponent {
+        private final Color color;
+        private float phase;
+        private Timer timer;
+
+        PulseDot(Color color) {
+            this.color = color;
+            setPreferredSize(new Dimension(14, 14));
+        }
+
+        @Override
+        public void addNotify() {
+            super.addNotify();
+            timer = new Timer(40, event -> {
+                phase += 0.025f;
+                if (phase > 1f) phase = 0f;
+                repaint();
+            });
+            timer.start();
+        }
+
+        @Override
+        public void removeNotify() {
+            if (timer != null) timer.stop();
+            super.removeNotify();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            double cx = getWidth() / 2.0;
+            double cy = getHeight() / 2.0;
+            double ring = 3.5 + phase * 3.5;
+            g.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(),
+                    Math.round((1f - phase) * 110)));
+            g.fill(new java.awt.geom.Ellipse2D.Double(cx - ring, cy - ring, ring * 2, ring * 2));
+            g.setColor(color);
+            g.fill(new java.awt.geom.Ellipse2D.Double(cx - 3.5, cy - 3.5, 7, 7));
+            g.dispose();
+        }
+    }
+
+    /** Floating chat-bubble illustration used by the empty state. */
+    private static final class EmptyArt extends JComponent {
+        private float t;
+        private Timer timer;
+
+        EmptyArt() {
+            setPreferredSize(new Dimension(110, 100));
+        }
+
+        @Override
+        public void addNotify() {
+            super.addNotify();
+            timer = new Timer(33, event -> {
+                t += 0.08f;
+                repaint();
+            });
+            timer.start();
+        }
+
+        @Override
+        public void removeNotify() {
+            if (timer != null) timer.stop();
+            super.removeNotify();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            int cx = getWidth() / 2;
+            int baseY = getHeight() / 2;
+            g.setColor(ChatTheme.TEAL_PALE);
+            g.fillOval(cx - 42, baseY - 42, 84, 84);
+            int cy = baseY + (int) Math.round(Math.sin(t) * 4);
+            g.setColor(new Color(20, 60, 50, 28));
+            g.fillRoundRect(cx - 22, cy - 14, 44, 30, 16, 16);
+            g.setColor(BLUE);
+            g.fillRoundRect(cx - 22, cy - 17, 44, 30, 16, 16);
+            Path2D.Double tail = new Path2D.Double();
+            tail.moveTo(cx - 10, cy + 11);
+            tail.lineTo(cx - 16, cy + 22);
+            tail.lineTo(cx + 2, cy + 11);
+            tail.closePath();
+            g.fill(tail);
+            for (int i = -1; i <= 1; i++) {
+                double wave = 0.5 + 0.5 * Math.sin(t * 1.6 - i * 0.9);
+                g.setColor(new Color(255, 255, 255, 120 + (int) Math.round(wave * 135)));
+                g.fillOval(cx + i * 10 - 3, cy - 7, 6, 6);
+            }
+            g.dispose();
+        }
+    }
+
     private static final class Bubble extends JPanel {
         private final Color color;
         private final int radius;
         private final boolean highlighted;
         private Color outline;
+        private Color glowColor;
+        private float glow;
+        private boolean halo;
+        private Timer glowTimer;
+        private int tail;
+        private boolean gradient;
+        private boolean shadow;
 
         Bubble(Color color, int radius) {
             this(color, radius, false, null);
@@ -906,28 +1165,94 @@ public final class ChatPanel extends JPanel {
             this.radius = radius;
             this.highlighted = highlighted;
             this.outline = outline;
+            this.glowColor = outline;
+            this.glow = outline == null ? 0f : 1f;
             setOpaque(false);
         }
 
+        /** -1: small corner bottom-left, 1: small corner bottom-right, 0: plain. */
+        void setTail(int tail) {
+            this.tail = tail;
+        }
+
+        void setGradient(boolean gradient) {
+            this.gradient = gradient;
+        }
+
+        void setShadow(boolean shadow) {
+            this.shadow = shadow;
+        }
+
+        /** Animated outline: fades in a glow when set, fades out when cleared. */
         void setOutline(Color outline) {
             this.outline = outline;
-            repaint();
+            if (outline != null) glowColor = outline;
+            halo = true;
+            float target = outline == null ? 0f : 1f;
+            if (glowTimer != null) glowTimer.stop();
+            glowTimer = new Timer(16, event -> {
+                glow += (target - glow) * 0.25f;
+                if (Math.abs(target - glow) < 0.02f) {
+                    glow = target;
+                    ((Timer) event.getSource()).stop();
+                }
+                repaint();
+            });
+            glowTimer.start();
+        }
+
+        private Shape shape(float w, float h) {
+            Area area = new Area(new RoundRectangle2D.Float(0, 0, w, h, radius, radius));
+            if (tail != 0) {
+                float s = radius / 2f;
+                float x = tail > 0 ? w - s : 0;
+                area.add(new Area(new Rectangle2D.Float(x, h - s, s, s)));
+            }
+            return area;
         }
 
         @Override
         protected void paintComponent(Graphics graphics) {
             Graphics2D g = aa(graphics);
-            g.setColor(color);
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), radius, radius);
-            Color line = outline != null ? outline : ChatTheme.MILK.equals(color) ? BORDER : null;
-            if (line != null) {
-                g.setColor(line);
-                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, radius, radius);
+            int w = getWidth();
+            int h = shadow ? getHeight() - 2 : getHeight();
+            if (shadow) {
+                g.translate(0, 2);
+                g.setColor(new Color(20, 60, 50, 22));
+                g.fill(shape(w, h));
+                g.translate(0, -2);
+            }
+            if (gradient) {
+                g.setPaint(new GradientPaint(0, 0, mix(color, Color.WHITE, 0.14f),
+                        w, h, mix(color, Color.BLACK, 0.10f)));
+            } else {
+                g.setColor(color);
+            }
+            g.fill(shape(w, h));
+            if (ChatTheme.MILK.equals(color)) {
+                g.setColor(BORDER);
+                g.draw(shape(w - 1, h - 1));
+            }
+            if (glow > 0f && glowColor != null) {
+                if (halo) {
+                    g.setColor(new Color(glowColor.getRed(), glowColor.getGreen(), glowColor.getBlue(),
+                            Math.round(48 * glow)));
+                    g.setStroke(new BasicStroke(4f));
+                    g.translate(2, 2);
+                    g.draw(shape(w - 5, h - 5));
+                    g.translate(-2, -2);
+                }
+                g.setColor(new Color(glowColor.getRed(), glowColor.getGreen(), glowColor.getBlue(),
+                        Math.round(255 * glow)));
+                g.setStroke(new BasicStroke(1f));
+                g.draw(shape(w - 1, h - 1));
             }
             if (highlighted) {
                 g.setColor(new Color(242, 174, 39));
                 g.setStroke(new BasicStroke(2));
-                g.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, radius, radius);
+                g.translate(1, 1);
+                g.draw(shape(w - 3, h - 3));
+                g.translate(-1, -1);
             }
             g.dispose();
             super.paintComponent(graphics);
@@ -946,26 +1271,49 @@ public final class ChatPanel extends JPanel {
         @Override public boolean getScrollableTracksViewportHeight() { return false; }
     }
 
+    /** Round gradient send button with a paper-plane icon and hover/press feedback. */
     private static final class SendButton extends JButton {
+        private boolean hover;
+        private boolean pressed;
+
         SendButton() {
             setBorder(null);
             setContentAreaFilled(false);
             setFocusPainted(false);
             setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+            addMouseListener(new MouseAdapter() {
+                @Override public void mouseEntered(MouseEvent event) { hover = true; repaint(); }
+                @Override public void mouseExited(MouseEvent event) { hover = false; pressed = false; repaint(); }
+                @Override public void mousePressed(MouseEvent event) { pressed = true; repaint(); }
+                @Override public void mouseReleased(MouseEvent event) { pressed = false; repaint(); }
+            });
         }
 
         @Override
         protected void paintComponent(Graphics graphics) {
             Graphics2D g = aa(graphics);
-            g.setColor(isEnabled() ? SKY : new Color(159, 216, 203));
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
+            int r = Math.min(getWidth(), getHeight()) / 2 - 1;
+            g.translate(getWidth() / 2.0, getHeight() / 2.0);
+            double scale = !isEnabled() ? 1.0 : pressed ? 0.92 : hover ? 1.07 : 1.0;
+            g.scale(scale, scale);
+            if (isEnabled()) {
+                g.setColor(new Color(20, 100, 80, hover ? 55 : 35));
+                g.fillOval(-r, -r + 2, r * 2, r * 2);
+                g.setPaint(new GradientPaint(-r, -r, mix(SKY, Color.WHITE, hover ? 0.18f : 0.08f),
+                        r, r, mix(SKY, ChatTheme.TEAL_DARK, 0.5f)));
+            } else {
+                g.setColor(new Color(159, 216, 203));
+            }
+            g.fillOval(-r, -r, r * 2, r * 2);
+            Path2D.Double plane = new Path2D.Double();
+            plane.moveTo(-7, -7);
+            plane.lineTo(9, 0);
+            plane.lineTo(-7, 7);
+            plane.lineTo(-3.5, 0);
+            plane.closePath();
+            g.translate(1, 0);
             g.setColor(Color.WHITE);
-            g.setStroke(new BasicStroke(2.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            int mid = getHeight() / 2;
-            int tip = getWidth() / 2 + 6;
-            g.drawLine(getWidth() / 2 - 6, mid, tip, mid);
-            g.drawLine(tip - 5, mid - 5, tip, mid);
-            g.drawLine(tip - 5, mid + 5, tip, mid);
+            g.fill(plane);
             g.dispose();
         }
     }
@@ -1006,6 +1354,11 @@ public final class ChatPanel extends JPanel {
             g.setStroke(new BasicStroke(1.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
             int cx = getWidth() / 2;
             int cy = getHeight() / 2;
+            if (hover && isEnabled()) {
+                g.translate(cx, cy);
+                g.scale(1.1, 1.1);
+                g.translate(-cx, -cy);
+            }
             switch (glyph) {
                 case SEARCH -> {
                     g.drawOval(cx - 7, cy - 7, 10, 10);
@@ -1195,6 +1548,19 @@ public final class ChatPanel extends JPanel {
                 g.dispose();
             }
             super.paintComponent(graphics);
+        }
+
+        /** Zoom the emoji slightly on hover. */
+        @Override
+        protected void paintChildren(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            if (hover) {
+                g.translate(getWidth() / 2.0, getHeight() / 2.0);
+                g.scale(1.2, 1.2);
+                g.translate(-getWidth() / 2.0, -getHeight() / 2.0);
+            }
+            super.paintChildren(g);
+            g.dispose();
         }
     }
 }
