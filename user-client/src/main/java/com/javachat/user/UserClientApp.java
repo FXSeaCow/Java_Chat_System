@@ -6,6 +6,7 @@ import com.javachat.shared.dto.FriendDtos.FriendListResponse;
 import com.javachat.shared.dto.FriendDtos.FriendRequestDecision;
 import com.javachat.shared.json.ProtocolJson;
 import com.javachat.shared.model.ChatMessage;
+import com.javachat.shared.model.User;
 import com.javachat.shared.protocol.MessageType;
 import com.javachat.user.mock.MockChatStore;
 import com.javachat.user.net.LiveApiClient;
@@ -27,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 public final class UserClientApp {
     private static final String LAUNCH_ID = java.util.UUID.randomUUID().toString();
@@ -156,35 +158,89 @@ public final class UserClientApp {
         frame.setCurrentUserId(initial.currentUserId());
         frame.setGroupSelectedListener(id ->
                 frame.setGroupMembers(current.get().groupMembers(id)));
-        frame.setOpenFriendConversationListener(friend ->
-                frame.openConversation(current.get().directConversationWith(friend.id())));
-        if (api != null) frame.setPeopleSearchListener(query -> {
-            if (query.isBlank()) return;
-            CompletableFuture.supplyAsync(() -> {
-                try {
-                    return MockChatStore.fromSnapshot(api.snapshot()).people();
-                } catch (java.io.IOException error) {
-                    throw new CompletionException(error);
-                }
-            }).whenComplete((people, error) -> SwingUtilities.invokeLater(() -> {
-                if (!frame.isDisplayable()) return;
-                if (error != null) showError(frame, "Không tải được kết quả tìm người.", error);
-                else {
-                    frame.setPeople(people);
-                    frame.setGroupCandidates(people);
-                }
-            }));
-        });
-        frame.setPeopleChatListener(user -> {
+        Consumer<User> openDirectChat = user -> {
             if (api == null) {
                 var conversation = current.get().openDirect(user.id());
                 refresh(frame, current.get());
                 frame.openConversation(conversation);
+            } else {
+                frame.showOpeningConversation(user);
+                CompletableFuture.supplyAsync(() -> {
+                    try {
+                        var result = api.post("/api/conversations/direct", Map.of("userId", user.id()));
+                        return ((Number) result.get("id")).longValue();
+                    } catch (Exception error) {
+                        throw new CompletionException(error);
+                    }
+                }).whenComplete((conversationId, error) -> SwingUtilities.invokeLater(() -> {
+                    if (!frame.isDisplayable()) return;
+                    if (error != null) {
+                        frame.showChats();
+                        showError(frame, "Không mở được hội thoại.", error);
+                        return;
+                    }
+                    var conversation = current.get().rememberDirect(conversationId, user.id());
+                    refresh(frame, current.get());
+                    frame.openConversation(conversation);
+                    CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current))
+                            .exceptionally(failure -> {
+                                System.err.println("Conversation resync failed: " + failure.getMessage());
+                                return null;
+                            });
+                }));
+            }
+        };
+        frame.setOpenFriendConversationListener(openDirectChat);
+        frame.setRemoveFriendListener(friend -> {
+            if (api == null) {
+                current.get().removeFriend(friend.id());
+                refresh(frame, current.get());
             } else runRemote(frame, api, current, () -> {
-                var result = api.post("/api/conversations/direct", Map.of("userId", user.id()));
-                return ((Number) result.get("id")).longValue();
+                api.post("/api/friends/remove", Map.of("userId", friend.id()));
+                return null;
             });
         });
+        Consumer<User> blockAction = user -> {
+            if (api == null) {
+                current.get().blockUser(user.id());
+                refresh(frame, current.get());
+            } else runRemote(frame, api, current, () -> {
+                api.post("/api/friends/block", Map.of("userId", user.id()));
+                return null;
+            });
+        };
+        frame.setBlockFriendListener(blockAction);
+        frame.setPeopleBlockUserListener(blockAction);
+        frame.setUnblockUserListener(user -> {
+            if (api == null) {
+                current.get().unblockUser(user.id());
+                refresh(frame, current.get());
+            } else runRemote(frame, api, current, () -> {
+                api.post("/api/friends/unblock", Map.of("userId", user.id()));
+                return null;
+            });
+        });
+        if (api != null) frame.setPeopleSearchListener(query -> {
+            CompletableFuture.supplyAsync(() -> {
+                try {
+                    return MockChatStore.fromSnapshot(api.snapshot());
+                } catch (java.io.IOException error) {
+                    throw new CompletionException(error);
+                }
+            }).whenComplete((store, error) -> SwingUtilities.invokeLater(() -> {
+                if (!frame.isDisplayable()) return;
+                if (error != null) showError(frame, "Không tải được kết quả tìm người.", error);
+                else {
+                    frame.setPeople(store.people());
+                    frame.setFriendIds(store.friendIds());
+                    frame.setPendingFriendIds(store.pendingFriendIds());
+                    frame.setIncomingFriendIds(store.friendList().incomingRequests().stream()
+                            .map(request -> request.requesterId()).collect(java.util.stream.Collectors.toSet()));
+                    frame.setGroupCandidates(store.people());
+                }
+            }));
+        });
+        frame.setPeopleChatListener(openDirectChat);
         frame.setReportSpamListener((messageId, details) -> {
             if (api == null) {
                 current.get().reportSpam(messageId, details);
@@ -208,6 +264,7 @@ public final class UserClientApp {
             frame.setHistoryLoadState(conversationId, current.get().hasOlderHistory(conversationId),
                     loadingHistory.contains(conversationId), failedHistory.contains(conversationId));
             frame.setMessages(conversationId, current.get().messages(conversationId));
+            frame.setConversationBlocked(conversationId, current.get().isBlockedDirect(conversationId));
         });
         frame.setLoadOlderMessagesListener(conversationId -> {
             if (!current.get().hasOlderHistory(conversationId)
@@ -237,14 +294,37 @@ public final class UserClientApp {
 
         frame.setRespondFriendRequestListener(request -> {
             boolean accept = request.decision() == FriendRequestDecision.ACCEPT;
-            runRemote(frame, api, current, () -> {
+            if (api == null) {
+                current.get().respondToFriendRequest(request.friendshipId(), accept);
+                refresh(frame, current.get());
+            } else runRemote(frame, api, current, () -> {
                 api.post("/api/friend-requests/respond", Map.of(
                         "friendshipId", request.friendshipId(), "accept", accept));
                 return null;
+            }, success -> {
+                if (!success) frame.setFriendRequestResponseError(request.friendshipId());
             });
         });
+        frame.setRefreshFriendRequestsListener(() -> {
+            if (api == null) {
+                refresh(frame, current.get());
+            } else CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current))
+                    .exceptionally(error -> {
+                        SwingUtilities.invokeLater(() -> {
+                            if (frame.isDisplayable()) showError(frame,
+                                    "Không tải được danh sách yêu cầu kết bạn.", error);
+                        });
+                        return null;
+                    });
+        });
         frame.setAddFriendListener(request -> {
-            runRemote(frame, api, current, () -> {
+            if (api == null) {
+                current.get().sendFriendRequest(request.addresseeId());
+                refresh(frame, current.get());
+            } else runRemote(frame, api, current, () -> {
+                MockChatStore latest = MockChatStore.fromSnapshot(api.snapshot());
+                if (latest.strangers().stream().noneMatch(user -> user.id() == request.addresseeId()))
+                    return null;
                 api.post("/api/friend-requests", Map.of("addresseeId", request.addresseeId()));
                 return null;
             });
@@ -423,6 +503,8 @@ public final class UserClientApp {
         frame.setPeople(store.people());
         frame.setFriendIds(store.friendIds());
         frame.setPendingFriendIds(store.pendingFriendIds());
+        frame.setIncomingFriendIds(store.friendList().incomingRequests().stream()
+                .map(request -> request.requesterId()).collect(java.util.stream.Collectors.toSet()));
         frame.setFriendList(store.friendList());
         frame.setFriendRequestUsers(store.requestUsers());
         frame.setGroupCandidates(store.people());
@@ -431,6 +513,8 @@ public final class UserClientApp {
         frame.setGroupMembers(store.myGroups().isEmpty() ? List.of()
                 : store.groupMembers(store.myGroups().get(0).conversationId()));
         frame.setConversations(store.conversationSummaries());
+        long activeConversationId = frame.activeConversationId();
+        frame.setConversationBlocked(activeConversationId, store.isBlockedDirect(activeConversationId));
     }
 
     private static void runRemote(MainFrame frame, LiveApiClient api,
@@ -479,9 +563,16 @@ public final class UserClientApp {
             refresh(frame, current.get());
             afterRefresh.run();
             if (result.conversationId() != null) {
-                current.get().conversationSummaries().stream()
+                var conversation = current.get().conversationSummaries().stream()
                         .filter(item -> item.conversation().id() == result.conversationId())
-                        .findFirst().ifPresent(frame::openConversation);
+                        .findFirst();
+                if (conversation.isPresent()) frame.openConversation(conversation.get());
+                else {
+                    frame.showChats();
+                    showError(frame, "Đã lưu hội thoại nhưng chưa tải được vào màn hình chat.",
+                            new IllegalStateException("Conversation " + result.conversationId()
+                                    + " is missing from the refreshed snapshot"));
+                }
             }
         }));
     }
@@ -523,6 +614,7 @@ public final class UserClientApp {
             SwingUtilities.invokeLater(() -> {
                 if (!frame.isDisplayable()) return;
                 current.get().mergeLiveSnapshot(latest);
+                refresh(frame, current.get());
                 refreshLiveMessages(frame, current.get());
             });
         } catch (java.io.IOException error) {
@@ -533,8 +625,10 @@ public final class UserClientApp {
     private static void refreshLiveMessages(MainFrame frame, MockChatStore store) {
         frame.setConversations(store.conversationSummaries());
         long conversationId = frame.activeConversationId();
-        if (conversationId > 0)
+        if (conversationId > 0) {
             frame.setMessages(conversationId, store.messages(conversationId));
+            frame.setConversationBlocked(conversationId, store.isBlockedDirect(conversationId));
+        }
     }
 
     private static void showError(MainFrame frame, String message, Throwable error) {

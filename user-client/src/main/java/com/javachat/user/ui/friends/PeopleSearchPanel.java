@@ -10,6 +10,7 @@ import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.*;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -19,6 +20,7 @@ import java.util.function.Consumer;
 
 /** UI-only people finder. Network search and friend requests are supplied through callbacks. */
 public final class PeopleSearchPanel extends JPanel {
+    private static final int PAGE_SIZE = 15;
     private static final Color INK = ChatTheme.INK;
     private static final Color MUTED = ChatTheme.MUTED;
     private static final Color BLUE = ChatTheme.TEAL;
@@ -27,14 +29,24 @@ public final class PeopleSearchPanel extends JPanel {
     private final List<User> people = new ArrayList<>();
     private final Set<Long> friends = new HashSet<>();
     private final Set<Long> pending = new HashSet<>();
+    private final Set<Long> incoming = new HashSet<>();
     private final DefaultListModel<User> model = new DefaultListModel<>();
     private final JList<User> results = new JList<>(model);
     private final JTextField search = new JTextField();
-    private final JLabel status = new JLabel("Nhập tên hoặc tên đăng nhập để tìm kiếm", SwingConstants.CENTER);
+    private final JLabel status = new JLabel("", SwingConstants.CENTER);
+    private final JLabel pageStatus = new JLabel("Trang 1/1");
+    private final JButton previousPage = new ActionButton("Trước", ActionButton.Style.SECONDARY);
+    private final JButton nextPage = new ActionButton("Sau", ActionButton.Style.SECONDARY);
+    private final JPanel pageControls = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 0));
+    private final JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+    private int pageIndex;
     private Consumer<String> searchListener = ignored -> { };
     private Consumer<SendRequest> addFriendListener = ignored -> { };
+    private Consumer<User> blockUserListener = ignored -> { };
     private Consumer<User> chatListener = ignored -> { };
     private Consumer<User> groupListener = ignored -> { };
+    private Runnable backListener = () -> { };
+    private Runnable updateActions = () -> { };
 
     public PeopleSearchPanel() {
         super(new BorderLayout());
@@ -49,13 +61,20 @@ public final class PeopleSearchPanel extends JPanel {
         JPanel header = new JPanel();
         header.setOpaque(false);
         header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
-        JLabel title = new JLabel("Tìm người");
+        JLabel title = new JLabel("Tìm người lạ");
         title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 26));
         title.setForeground(INK);
-        title.setAlignmentX(LEFT_ALIGNMENT);
-        header.add(title);
+        JPanel titleRow = new JPanel(new BorderLayout());
+        titleRow.setOpaque(false);
+        titleRow.setAlignmentX(LEFT_ALIGNMENT);
+        titleRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        titleRow.add(title, BorderLayout.WEST);
+        JButton back = new ActionButton("← Bạn bè", ActionButton.Style.SECONDARY);
+        back.addActionListener(event -> backListener.run());
+        titleRow.add(back, BorderLayout.EAST);
+        header.add(titleRow);
         header.add(Box.createVerticalStrut(7));
-        JLabel hint = new JLabel("Tìm bạn bè mới trên Java Chat");
+        JLabel hint = new JLabel("Tìm tài khoản chưa kết bạn để gửi lời mời");
         hint.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         hint.setForeground(MUTED);
         hint.setAlignmentX(LEFT_ALIGNMENT);
@@ -69,12 +88,9 @@ public final class PeopleSearchPanel extends JPanel {
                 BorderFactory.createEmptyBorder(11, 13, 11, 13)));
         JButton searchButton = button("Tìm kiếm");
         searchButton.addActionListener(event -> {
+            pageIndex = 0;
             filter();
             searchListener.accept(search.getText().strip());
-            if (!model.isEmpty()) {
-                results.setSelectedIndex(0);
-                results.requestFocusInWindow();
-            }
         });
         search.addActionListener(event -> searchButton.doClick());
         searchRow.add(search, BorderLayout.CENTER);
@@ -88,23 +104,64 @@ public final class PeopleSearchPanel extends JPanel {
         results.setFixedCellHeight(76);
         results.setBackground(ChatTheme.MILK);
         results.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        JButton chat = new ActionButton("Nhắn tin", ActionButton.Style.PRIMARY);
-        JButton group = new ActionButton("Tạo nhóm", ActionButton.Style.SECONDARY);
-        JButton addFriend = new ActionButton("Kết bạn", ActionButton.Style.SECONDARY);
+        JMenuItem chat = new JMenuItem("Nhắn tin");
+        JMenuItem group = new JMenuItem("Tạo nhóm");
+        JButton addFriend = new ActionButton("Kết bạn", ActionButton.Style.PRIMARY);
+        JMenuItem blockUser = new JMenuItem("Chặn");
+        JPopupMenu moreMenu = new JPopupMenu();
+        moreMenu.add(chat);
+        moreMenu.add(group);
+        moreMenu.addSeparator();
+        moreMenu.add(blockUser);
+        JButton more = new JButton("⋯");
+        more.setToolTipText("Thao tác khác");
+        more.getAccessibleContext().setAccessibleName("Thao tác khác");
+        more.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 20));
+        more.setPreferredSize(new Dimension(44, 44));
+        more.setFocusPainted(false);
+        more.setBackground(ChatTheme.MILK);
+        more.setBorder(BorderFactory.createLineBorder(BORDER, 1, true));
+        more.addActionListener(event -> moreMenu.show(more, 0, more.getHeight()));
         chat.setEnabled(false);
         group.setEnabled(false);
         addFriend.setEnabled(false);
-        results.addListSelectionListener(event -> {
+        blockUser.setEnabled(false);
+        more.setEnabled(false);
+        updateActions = () -> {
             User user = results.getSelectedValue();
-            chat.setEnabled(user != null);
-            group.setEnabled(user != null);
-            addFriend.setEnabled(user != null && !friends.contains(user.id()) && !pending.contains(user.id()));
+            boolean canInvite = user != null && !friends.contains(user.id())
+                    && !pending.contains(user.id()) && !incoming.contains(user.id());
+            actions.setVisible(canInvite);
+            addFriend.setVisible(canInvite);
+            more.setVisible(canInvite);
+            addFriend.setEnabled(canInvite);
+            more.setEnabled(canInvite);
+            chat.setEnabled(canInvite);
+            group.setEnabled(canInvite);
+            blockUser.setEnabled(canInvite);
+        };
+        results.addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting()) updateActions.run();
         });
         chat.addActionListener(event -> chatListener.accept(results.getSelectedValue()));
         group.addActionListener(event -> groupListener.accept(results.getSelectedValue()));
         addFriend.addActionListener(event -> {
             User user = results.getSelectedValue();
+            if (user == null || friends.contains(user.id()) || pending.contains(user.id())
+                    || incoming.contains(user.id())) return;
             addFriendListener.accept(new SendRequest(user.id()));
+        });
+        blockUser.addActionListener(event -> {
+            User user = results.getSelectedValue();
+            if (user == null) return;
+            String name = user.displayName() == null || user.displayName().isBlank()
+                    ? user.username() : user.displayName();
+            if (JOptionPane.showConfirmDialog(this,
+                    "Chặn " + name + "? Nếu đã kết bạn, quan hệ bạn bè sẽ bị hủy."
+                            + " Hai người không thể nhắn tin 1-1.",
+                    "Xác nhận chặn", JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION)
+                blockUserListener.accept(user);
         });
         JScrollPane scroll = new JScrollPane(results);
         scroll.setBorder(null);
@@ -114,20 +171,33 @@ public final class PeopleSearchPanel extends JPanel {
         status.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         JPanel footer = new JPanel(new BorderLayout(0, 8));
         footer.setOpaque(false);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        pageControls.setOpaque(false);
+        pageStatus.setForeground(MUTED);
+        pageStatus.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+        previousPage.addActionListener(event -> {
+            pageIndex--;
+            filter();
+        });
+        nextPage.addActionListener(event -> {
+            pageIndex++;
+            filter();
+        });
+        pageControls.add(previousPage);
+        pageControls.add(pageStatus);
+        pageControls.add(nextPage);
         actions.setOpaque(false);
         actions.add(addFriend);
-        actions.add(group);
-        actions.add(chat);
+        actions.add(more);
         footer.add(status, BorderLayout.NORTH);
+        footer.add(pageControls, BorderLayout.CENTER);
         footer.add(actions, BorderLayout.SOUTH);
         content.add(footer, BorderLayout.SOUTH);
         add(content, BorderLayout.CENTER);
 
         search.getDocument().addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent event) { filter(); }
-            public void removeUpdate(DocumentEvent event) { filter(); }
-            public void changedUpdate(DocumentEvent event) { filter(); }
+            public void insertUpdate(DocumentEvent event) { resetSearchPage(); }
+            public void removeUpdate(DocumentEvent event) { resetSearchPage(); }
+            public void changedUpdate(DocumentEvent event) { resetSearchPage(); }
         });
         filter();
     }
@@ -140,15 +210,22 @@ public final class PeopleSearchPanel extends JPanel {
 
     public void setFriendIds(Set<Long> ids) { replace(friends, ids); filter(); }
     public void setPendingIds(Set<Long> ids) { replace(pending, ids); filter(); }
+    public void setIncomingIds(Set<Long> ids) { replace(incoming, ids); filter(); }
     public void setSearchListener(Consumer<String> listener) {
         searchListener = listener == null ? ignored -> { } : listener;
     }
     public void setAddFriendListener(Consumer<SendRequest> listener) {
         addFriendListener = listener == null ? ignored -> { } : listener;
     }
-    public void markRequestSent(long userId) { pending.add(userId); results.repaint(); }
+    public void setBlockUserListener(Consumer<User> listener) {
+        blockUserListener = listener == null ? ignored -> { } : listener;
+    }
+    public void markRequestSent(long userId) { pending.add(userId); filter(); }
     public void setChatListener(Consumer<User> listener) { chatListener = listener; }
     public void setGroupListener(Consumer<User> listener) { groupListener = listener; }
+    public void setBackListener(Runnable listener) {
+        backListener = listener == null ? () -> { } : listener;
+    }
     public void focusSearch() { search.requestFocusInWindow(); }
 
     private static void replace(Set<Long> target, Set<Long> values) {
@@ -156,20 +233,43 @@ public final class PeopleSearchPanel extends JPanel {
         if (values != null) target.addAll(values);
     }
 
+    private void resetSearchPage() {
+        pageIndex = 0;
+        filter();
+    }
+
     private void filter() {
-        String query = search.getText().strip().toLowerCase(Locale.ROOT);
-        model.clear();
-        if (!query.isEmpty()) {
-            for (User user : people) {
-                String displayName = user.displayName() == null ? "" : user.displayName();
-                String username = user.username() == null ? "" : user.username();
-                if (displayName.toLowerCase(Locale.ROOT).contains(query)
-                        || username.toLowerCase(Locale.ROOT).contains(query)) model.addElement(user);
-            }
+        String query = normalized(search.getText());
+        List<User> matches = new ArrayList<>();
+        for (User user : people) {
+            String displayName = user.displayName() == null ? "" : user.displayName();
+            String username = user.username() == null ? "" : user.username();
+            if (query.isEmpty() && (friends.contains(user.id()) || pending.contains(user.id())
+                    || incoming.contains(user.id()))) continue;
+            if (query.isEmpty() || normalized(displayName).contains(query)
+                    || normalized(username).contains(query)) matches.add(user);
         }
-        status.setText(query.isEmpty() ? "Nhập tên hoặc tên đăng nhập để tìm kiếm"
-                : model.isEmpty() ? "Không tìm thấy người dùng phù hợp"
-                : "Tìm thấy " + model.size() + " người dùng");
+        int pageCount = Math.max(1, (matches.size() + PAGE_SIZE - 1) / PAGE_SIZE);
+        pageIndex = Math.max(0, Math.min(pageIndex, pageCount - 1));
+        int start = pageIndex * PAGE_SIZE;
+        model.clear();
+        for (int index = start; index < Math.min(start + PAGE_SIZE, matches.size()); index++)
+            model.addElement(matches.get(index));
+        pageStatus.setText("Trang " + (pageIndex + 1) + "/" + pageCount);
+        previousPage.setEnabled(pageIndex > 0);
+        nextPage.setEnabled(pageIndex + 1 < pageCount);
+        pageControls.setVisible(pageCount > 1);
+        status.setText(matches.isEmpty()
+                ? query.isEmpty() ? "Chưa có người lạ để kết bạn"
+                    : "Không tìm thấy tài khoản phù hợp"
+                : "Tìm thấy " + matches.size() + " tài khoản");
+        updateActions.run();
+    }
+
+    private static String normalized(String value) {
+        return Normalizer.normalize(value.strip(), Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "").replace('đ', 'd').replace('Đ', 'D')
+                .replaceAll("[\\s\\u00A0]+", " ").toLowerCase(Locale.ROOT);
     }
 
     private static JButton button(String text) {
@@ -206,7 +306,7 @@ public final class PeopleSearchPanel extends JPanel {
             add(text, BorderLayout.CENTER);
             JPanel slot = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 20));
             slot.setOpaque(false);
-            relationship.setForeground(MUTED);
+            relationship.setForeground(ChatTheme.TEAL_DARK);
             relationship.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 12));
             slot.add(relationship);
             add(slot, BorderLayout.EAST);
@@ -220,7 +320,9 @@ public final class PeopleSearchPanel extends JPanel {
             username.setText("@" + value.username());
             boolean isFriend = friends.contains(value.id());
             boolean isPending = pending.contains(value.id());
-            relationship.setText(isFriend ? "Bạn bè" : isPending ? "Đã gửi lời mời" : "");
+            boolean isIncoming = incoming.contains(value.id());
+            relationship.setText(isFriend ? "Đã là bạn bè" : isPending ? "Đã gửi lời mời"
+                    : isIncoming ? "Đã nhận lời mời" : "");
             return this;
         }
     }

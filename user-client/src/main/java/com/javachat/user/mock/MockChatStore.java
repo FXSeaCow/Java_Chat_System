@@ -209,11 +209,52 @@ public final class MockChatStore {
                 .toList();
     }
 
+    public List<User> strangers() {
+        Set<Long> connected = friendships.stream().filter(this::isMine)
+                .filter(friendship -> friendship.status() == FriendshipStatus.ACCEPTED
+                        || friendship.status() == FriendshipStatus.PENDING)
+                .map(this::otherUserId).collect(Collectors.toSet());
+        return people().stream().filter(user -> !connected.contains(user.id())).toList();
+    }
+
+    public boolean isBlockedDirect(long conversationId) {
+        Conversation conversation = conversations.get(conversationId);
+        if (conversation == null || conversation.type() != ConversationType.DIRECT) return false;
+        return members.stream().filter(member -> member.conversationId() == conversationId
+                        && member.userId() != currentUserId && member.leftAt() == null)
+                .anyMatch(member -> friendships.stream().anyMatch(friendship ->
+                        friendship.status() == FriendshipStatus.BLOCKED && isMine(friendship)
+                                && otherUserId(friendship) == member.userId()));
+    }
+
     public ConversationSummary openDirect(long userId) {
         if (people().stream().noneMatch(user -> user.id() == userId))
             throw new IllegalArgumentException("User unavailable");
         createDirectConversation(userId);
         return directConversationWith(userId);
+    }
+
+    /** Make a server-created direct conversation usable before the next snapshot arrives. */
+    public ConversationSummary rememberDirect(long conversationId, long otherUserId) {
+        if (conversationId <= 0 || !users.containsKey(otherUserId))
+            throw new IllegalArgumentException("Invalid direct conversation");
+        Conversation conversation = conversations.get(conversationId);
+        if (conversation == null) {
+            Instant now = Instant.now();
+            conversation = new Conversation(conversationId, ConversationType.DIRECT, currentUserId, now, now);
+            conversations.put(conversationId, conversation);
+        }
+        if (conversation.type() != ConversationType.DIRECT)
+            throw new IllegalArgumentException("Conversation is not direct");
+        Instant joinedAt = conversation.createdAt();
+        if (activeMember(conversationId, currentUserId) == null)
+            members.add(new ConversationMember(conversationId, currentUserId, MemberRole.MEMBER,
+                    joinedAt, null, joinedAt));
+        if (activeMember(conversationId, otherUserId) == null)
+            members.add(new ConversationMember(conversationId, otherUserId, MemberRole.MEMBER,
+                    joinedAt, null, null));
+        nextConversationId = Math.max(nextConversationId, conversationId + 1);
+        return summary(conversation);
     }
 
     private final Map<Long, String> spamReports = new HashMap<>();
@@ -256,13 +297,18 @@ public final class MockChatStore {
         List<User> friends = friendships.stream()
                 .filter(item -> item.status() == FriendshipStatus.ACCEPTED && isMine(item))
                 .map(item -> users.get(otherUserId(item))).toList();
+        List<User> blockedUsers = friendships.stream()
+                .filter(item -> item.status() == FriendshipStatus.BLOCKED
+                        && item.requesterId() == currentUserId)
+                .map(item -> users.get(item.addresseeId()))
+                .filter(java.util.Objects::nonNull).toList();
         List<Friendship> incoming = friendships.stream()
                 .filter(item -> item.status() == FriendshipStatus.PENDING
                         && item.addresseeId() == currentUserId).toList();
         List<Friendship> outgoing = friendships.stream()
                 .filter(item -> item.status() == FriendshipStatus.PENDING
                         && item.requesterId() == currentUserId).toList();
-        return new FriendListResponse(friends, incoming, outgoing, onlineFriendIds);
+        return new FriendListResponse(friends, incoming, outgoing, onlineFriendIds, blockedUsers);
     }
 
     public List<User> requestUsers() {
@@ -281,10 +327,44 @@ public final class MockChatStore {
     }
 
     public void sendFriendRequest(long addresseeId) {
-        if (!users.containsKey(addresseeId) || friendIds().contains(addresseeId)
-                || pendingFriendIds().contains(addresseeId)) return;
+        if (strangers().stream().noneMatch(user -> user.id() == addresseeId)) return;
         friendships.add(new Friendship(nextFriendshipId++, currentUserId, addresseeId,
                 FriendshipStatus.PENDING, Instant.now(), null));
+    }
+
+    public void removeFriend(long otherUserId) {
+        boolean removed = friendships.removeIf(item -> item.status() == FriendshipStatus.ACCEPTED
+                && isMine(item) && otherUserId(item) == otherUserId);
+        if (!removed) throw new IllegalArgumentException("Friend unavailable");
+        onlineFriendIds = onlineFriendIds.stream().filter(id -> id != otherUserId).toList();
+    }
+
+    public void blockUser(long otherUserId) {
+        User target = users.get(otherUserId);
+        if (otherUserId == currentUserId || target == null || target.role() != UserRole.USER
+                || target.status() != UserStatus.ACTIVE)
+            throw new IllegalArgumentException("User unavailable");
+        for (int index = 0; index < friendships.size(); index++) {
+            Friendship item = friendships.get(index);
+            if (isMine(item) && otherUserId(item) == otherUserId) {
+                if (item.status() == FriendshipStatus.BLOCKED) {
+                    if (item.requesterId() == currentUserId) return;
+                    throw new IllegalArgumentException("User unavailable");
+                }
+                friendships.set(index, new Friendship(item.id(), currentUserId, otherUserId,
+                        FriendshipStatus.BLOCKED, item.createdAt(), Instant.now()));
+                onlineFriendIds = onlineFriendIds.stream().filter(id -> id != otherUserId).toList();
+                return;
+            }
+        }
+        friendships.add(new Friendship(nextFriendshipId++, currentUserId, otherUserId,
+                FriendshipStatus.BLOCKED, Instant.now(), Instant.now()));
+    }
+
+    public void unblockUser(long otherUserId) {
+        if (!friendships.removeIf(item -> item.status() == FriendshipStatus.BLOCKED
+                && item.requesterId() == currentUserId && item.addresseeId() == otherUserId))
+            throw new IllegalArgumentException("Blocked user unavailable");
     }
 
     public void respondToFriendRequest(long friendshipId, boolean accept) {
@@ -382,6 +462,7 @@ public final class MockChatStore {
         users.putAll(latest.users);
         friendships.clear();
         friendships.addAll(latest.friendships);
+        onlineFriendIds = latest.onlineFriendIds;
         for (Conversation conversation : latest.conversations.values()) {
             conversations.merge(conversation.id(), conversation, (old, fresh) ->
                     old.updatedAt().isAfter(fresh.updatedAt()) ? old : fresh);
@@ -494,6 +575,8 @@ public final class MockChatStore {
         if (activeMember(request.conversationId(), currentUserId) == null) {
             throw new IllegalArgumentException("Not a member of conversation " + request.conversationId());
         }
+        if (isBlockedDirect(request.conversationId()))
+            throw new IllegalArgumentException("Conversation blocked");
         Instant sentAt = Instant.now();
         ChatMessage message = new ChatMessage(nextMessageId++, request.conversationId(), currentUserId,
                 request.replyToId(), request.content(), request.messageType(), ChatMessageStatus.SENT,

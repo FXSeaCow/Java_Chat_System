@@ -41,6 +41,8 @@ public enum MessageType {
     FRIEND_REMOVE_RESPONSE(MessageKind.RESPONSE),
     FRIEND_BLOCK_REQUEST(MessageKind.REQUEST),
     FRIEND_BLOCK_RESPONSE(MessageKind.RESPONSE),
+    FRIEND_UNBLOCK_REQUEST(MessageKind.REQUEST),
+    FRIEND_UNBLOCK_RESPONSE(MessageKind.RESPONSE),
 
     // Conversations and messages
     CONVERSATION_LIST_REQUEST(MessageKind.REQUEST),

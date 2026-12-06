@@ -17,6 +17,41 @@ public final class MockChatStoreSmokeTest {
         check(store.allUsers().size() == 8, "seed users");
         check(store.friendList().friends().stream().map(user -> user.id()).toList().equals(List.of(2L, 3L)),
                 "seed friendships");
+        check(store.strangers().stream().map(user -> user.id()).toList().equals(List.of(4L, 6L)),
+                "stranger search excludes friends, blocked accounts, inactive users and admins");
+        MockChatStore invitedStranger = new MockChatStore();
+        invitedStranger.sendFriendRequest(6L);
+        check(invitedStranger.strangers().stream().map(user -> user.id()).toList().equals(List.of(4L)),
+                "sent requests disappear from stranger search");
+        MockChatStore incomingRequest = MockChatStore.fromSnapshot(Map.of(
+                "currentUserId", 1L,
+                "users", List.of(
+                        Map.of("id", 2L, "username", "inviter", "role", "USER", "status", "ACTIVE"),
+                        Map.of("id", 3L, "username", "stranger", "role", "USER", "status", "ACTIVE")),
+                "friendships", List.of(Map.of("id", 1L, "requester_id", 2L,
+                        "addressee_id", 1L, "status", "PENDING")),
+                "conversations", List.of(), "members", List.of(), "groups", List.of(),
+                "messages", List.of(), "attachments", List.of()));
+        check(incomingRequest.strangers().stream().map(user -> user.id()).toList().equals(List.of(3L)),
+                "incoming requests are handled in the requests page");
+        incomingRequest.sendFriendRequest(2L);
+        check(incomingRequest.friendList().outgoingRequests().isEmpty(),
+                "incoming requests cannot create a duplicate invitation");
+        MockChatStore acceptedFromOtherSide = MockChatStore.fromSnapshot(Map.of(
+                "currentUserId", 11L,
+                "users", List.of(
+                        Map.of("id", 9L, "username", "kha.loc", "role", "USER", "status", "ACTIVE"),
+                        Map.of("id", 11L, "username", "viewer", "role", "USER", "status", "ACTIVE")),
+                "friendships", List.of(Map.of("id", 2L, "requester_id", 9L,
+                        "addressee_id", 11L, "status", "ACCEPTED")),
+                "conversations", List.of(), "members", List.of(), "groups", List.of(),
+                "messages", List.of(), "attachments", List.of()));
+        check(acceptedFromOtherSide.friendIds().equals(java.util.Set.of(9L)),
+                "an accepted request is a friendship for the recipient too");
+        check(acceptedFromOtherSide.rememberDirect(42L, 9L).conversation().id() == 42L
+                        && acceptedFromOtherSide.directConversationWith(9L).conversation().id() == 42L
+                        && acceptedFromOtherSide.conversationSummaries().size() == 1,
+                "server-created direct chat opens before the refreshed snapshot");
         MockChatStore live = MockChatStore.fromSnapshot(Map.of(
                 "currentUserId", 1L, "onlineFriendIds", List.of(2L, 3L),
                 "users", List.of(), "friendships", List.of(), "conversations", List.of(),
@@ -27,6 +62,51 @@ public final class MockChatStoreSmokeTest {
         check(store.conversationSummaries().stream().map(item -> item.conversation().id()).toList()
                 .equals(List.of(4L, 1L, 2L)), "current user's conversations");
         check(store.directConversationWith(3L).conversation().id() == 2L, "direct conversation mapping");
+        MockChatStore removedFriend = new MockChatStore();
+        long existingConversationId = removedFriend.directConversationWith(2L).conversation().id();
+        int existingMessageCount = removedFriend.messages(existingConversationId).size();
+        removedFriend.removeFriend(2L);
+        check(!removedFriend.friendIds().contains(2L), "removed friend leaves the friend list");
+        check(removedFriend.strangers().stream().anyMatch(user -> user.id() == 2L),
+                "removed friend becomes searchable again");
+        check(removedFriend.directConversationWith(2L).conversation().id() == existingConversationId
+                        && removedFriend.messages(existingConversationId).size() == existingMessageCount,
+                "removing a friend keeps the direct conversation and messages");
+        removedFriend.sendFriendRequest(2L);
+        check(removedFriend.pendingFriendIds().contains(2L), "removed friend can be invited again");
+        MockChatStore blockedFriend = new MockChatStore();
+        long blockedConversationId = blockedFriend.directConversationWith(2L).conversation().id();
+        int blockedMessageCount = blockedFriend.messages(blockedConversationId).size();
+        blockedFriend.blockUser(2L);
+        check(!blockedFriend.friendIds().contains(2L)
+                        && blockedFriend.friendList().blockedUsers().stream().anyMatch(user -> user.id() == 2L),
+                "blocking removes the friendship and lists the account as blocked");
+        check(blockedFriend.isBlockedDirect(blockedConversationId)
+                        && blockedFriend.messages(blockedConversationId).size() == blockedMessageCount,
+                "blocking stops direct chat while retaining history");
+        try {
+            blockedFriend.send(new MessageSendRequest(blockedConversationId, UUID.randomUUID(), null,
+                    ChatMessageType.TEXT, "Blocked message", List.of()));
+            throw new AssertionError("blocked direct chat must reject new messages");
+        } catch (IllegalArgumentException expected) {
+            // The blocked direct conversation cannot send new messages.
+        }
+        blockedFriend.unblockUser(2L);
+        check(!blockedFriend.isBlockedDirect(blockedConversationId)
+                        && blockedFriend.friendList().blockedUsers().stream().noneMatch(user -> user.id() == 2L),
+                "unblocking restores contact without restoring the friendship");
+        blockedFriend.sendFriendRequest(2L);
+        check(blockedFriend.pendingFriendIds().contains(2L), "unblocked account can be invited again");
+        MockChatStore blockedStranger = new MockChatStore();
+        blockedStranger.blockUser(6L);
+        check(blockedStranger.people().stream().noneMatch(user -> user.id() == 6L)
+                        && blockedStranger.strangers().stream().noneMatch(user -> user.id() == 6L)
+                        && blockedStranger.friendList().blockedUsers().stream()
+                        .anyMatch(user -> user.id() == 6L),
+                "a non-friend can be blocked and found in the blocked list");
+        blockedStranger.unblockUser(6L);
+        check(blockedStranger.people().stream().anyMatch(user -> user.id() == 6L),
+                "unblocking a non-friend makes them searchable again");
         check(store.myGroups().size() == 1 && store.myGroups().get(0).conversationId() == 4L,
                 "group mapping");
         check(store.groupMembers(4L).size() == 5, "active group members");
