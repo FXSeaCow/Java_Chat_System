@@ -322,6 +322,8 @@ public final class ConversationListPanel extends JPanel {
 
     static String preview(ConversationSummary item) {
         if (item.lastMessage() == null) return "Chưa có tin nhắn";
+        if (item.lastMessage().status() == com.javachat.shared.model.ChatMessageStatus.DELETED)
+            return "Tin nhắn đã thu hồi";
         String content = item.lastMessage().content();
         if (content != null && !content.isBlank()) return content.replace('\n', ' ');
         return "Đã gửi tệp đính kèm";

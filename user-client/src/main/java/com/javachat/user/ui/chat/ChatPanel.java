@@ -18,6 +18,7 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollBar;
@@ -120,6 +121,14 @@ public final class ChatPanel extends JPanel {
     private final JButton loadOlder = new JButton("Tải tin nhắn cũ");
     private final JLabel empty = new JLabel("Chưa có tin nhắn. Hãy bắt đầu cuộc trò chuyện!", SwingConstants.CENTER);
     private final List<ChatMessage> messages = new ArrayList<>();
+    private final java.util.Set<Long> selectedMessageIds = new java.util.LinkedHashSet<>();
+    private final JPanel selectionBar = new JPanel(new BorderLayout());
+    private final JLabel selectionCount = new JLabel();
+    private final JButton deleteSelected = new ActionButton("Xóa phía tôi", ActionButton.Style.DANGER);
+    private final JButton recallSelected = new ActionButton("Thu hồi", ActionButton.Style.SECONDARY);
+    private boolean selectingMessages;
+    private java.util.function.BiConsumer<Long, List<Long>> hideMessagesListener = (id, ids) -> { };
+    private java.util.function.BiConsumer<Long, List<Long>> recallMessagesListener = (id, ids) -> { };
     private java.util.function.BiConsumer<Long, String> reportSpam = (id, details) -> { };
 
     // animation state
@@ -131,12 +140,21 @@ public final class ChatPanel extends JPanel {
     public void setReportSpamListener(java.util.function.BiConsumer<Long, String> listener) {
         reportSpam = listener;
     }
+
+    public void setHideMessagesListener(java.util.function.BiConsumer<Long, List<Long>> listener) {
+        hideMessagesListener = listener;
+    }
+
+    public void setRecallMessagesListener(java.util.function.BiConsumer<Long, List<Long>> listener) {
+        recallMessagesListener = listener;
+    }
     private ConversationSummary conversation;
     private long currentUserId;
     private long focusedMessageId = -1;
     private boolean searchOpen;
     private Consumer<MessageSendRequest> sendListener;
     private LongConsumer loadOlderListener = ignored -> { };
+    private LongConsumer clearHistoryListener = ignored -> { };
     private boolean hasOlderHistory;
     private boolean historyLoading;
     private boolean historyLoadFailed;
@@ -169,6 +187,21 @@ public final class ChatPanel extends JPanel {
         scroll.getViewport().setBackground(CANVAS);
         thinScroll(scroll);
         body.setBackground(CANVAS);
+        selectionBar.setBackground(ChatTheme.MILK);
+        selectionBar.setBorder(BorderFactory.createEmptyBorder(8, 20, 8, 20));
+        selectionBar.add(selectionCount, BorderLayout.WEST);
+        JPanel selectionActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        selectionActions.setOpaque(false);
+        JButton cancelSelection = new ActionButton("Hủy chọn", ActionButton.Style.SECONDARY);
+        cancelSelection.addActionListener(event -> setSelectingMessages(false));
+        deleteSelected.addActionListener(event -> submitMessageAction(false, List.copyOf(selectedMessageIds)));
+        recallSelected.addActionListener(event -> submitMessageAction(true, List.copyOf(selectedMessageIds)));
+        selectionActions.add(cancelSelection);
+        selectionActions.add(deleteSelected);
+        selectionActions.add(recallSelected);
+        selectionBar.add(selectionActions, BorderLayout.EAST);
+        body.add(selectionBar, BorderLayout.NORTH);
+        updateSelectionBar();
         body.add(scroll, BorderLayout.CENTER);
         add(body, BorderLayout.CENTER);
         footer = createComposer();
@@ -208,6 +241,10 @@ public final class ChatPanel extends JPanel {
 
     public void setLoadOlderListener(LongConsumer listener) {
         loadOlderListener = listener == null ? ignored -> { } : listener;
+    }
+
+    public void setClearHistoryListener(LongConsumer listener) {
+        clearHistoryListener = listener == null ? ignored -> { } : listener;
     }
 
     public void setHistoryLoadState(long conversationId, boolean hasMore, boolean loading, boolean failed) {
@@ -257,6 +294,9 @@ public final class ChatPanel extends JPanel {
         boolean changed = conversationId() != item.conversation().id();
         conversation = item;
         if (changed) {
+            selectingMessages = false;
+            selectedMessageIds.clear();
+            updateSelectionBar();
             messages.clear();
             freshIds.clear();
             animatedPending.clear();
@@ -303,6 +343,8 @@ public final class ChatPanel extends JPanel {
         }
         messages.sort(Comparator.comparing(ChatMessage::createdAt,
                 Comparator.nullsLast(Comparator.naturalOrder())).thenComparingLong(ChatMessage::id));
+        selectedMessageIds.removeIf(id -> messages.stream().noneMatch(message -> message.id() == id));
+        updateSelectionBar();
         historySearch.setMessages(messages);
     }
 
@@ -379,10 +421,52 @@ public final class ChatPanel extends JPanel {
             aiPanel.setVisible(true);
             south.revalidate();
         }));
+        menu.add(new PopupItem("Xóa toàn bộ lịch sử chat", () -> {
+            if (JOptionPane.showConfirmDialog(this,
+                    "Xóa toàn bộ lịch sử hội thoại này chỉ với tài khoản của bạn?\n"
+                            + "Người khác vẫn xem được tin nhắn cũ. Bạn không thể khôi phục lịch sử đã xóa.",
+                    "Xác nhận xóa lịch sử", JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION)
+                clearHistoryListener.accept(item.conversation().id());
+        }));
+        menu.add(new PopupItem("Chọn nhiều tin nhắn", () -> setSelectingMessages(true)));
         more.addActionListener(event ->
                 menu.show(more, more.getWidth() - menu.getPreferredSize().width, more.getHeight() + 6));
         header.add(centered(4, find, call, more), BorderLayout.EAST);
         return header;
+    }
+
+    private void setSelectingMessages(boolean enabled) {
+        selectingMessages = enabled;
+        selectedMessageIds.clear();
+        updateSelectionBar();
+        renderPreservingPosition();
+    }
+
+    private void updateSelectionBar() {
+        selectionBar.setVisible(selectingMessages);
+        selectionCount.setText("Đã chọn " + selectedMessageIds.size() + " tin nhắn (tối đa 100)");
+        deleteSelected.setEnabled(!selectedMessageIds.isEmpty());
+        recallSelected.setEnabled(!selectedMessageIds.isEmpty() && messages.stream()
+                .filter(message -> selectedMessageIds.contains(message.id()))
+                .allMatch(message -> message.senderId() != null && message.senderId() == currentUserId
+                        && message.status() != ChatMessageStatus.DELETED));
+    }
+
+    private void submitMessageAction(boolean recall, List<Long> ids) {
+        if (ids.isEmpty() || conversationId() <= 0) return;
+        if (recall && !messages.stream().filter(message -> ids.contains(message.id()))
+                .allMatch(message -> message.senderId() != null && message.senderId() == currentUserId
+                        && message.status() != ChatMessageStatus.DELETED)) return;
+        String verb = recall ? "Thu hồi" : "Xóa phía tôi";
+        String scope = recall ? "mọi thành viên sẽ không còn thấy nội dung" : "chỉ tài khoản của bạn không còn thấy tin";
+        if (JOptionPane.showConfirmDialog(this,
+                verb + " " + ids.size() + " tin nhắn? Sau thao tác, " + scope + ".",
+                "Xác nhận " + verb.toLowerCase(), JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return;
+        if (recall) recallMessagesListener.accept(conversationId(), ids);
+        else hideMessagesListener.accept(conversationId(), ids);
+        if (selectingMessages) setSelectingMessages(false);
     }
 
     private static JPanel centered(int gap, JComponent... components) {
@@ -397,6 +481,7 @@ public final class ChatPanel extends JPanel {
     private void showSearch(boolean visible) {
         searchOpen = visible;
         body.removeAll();
+        body.add(selectionBar, BorderLayout.NORTH);
         body.add(visible ? historySearch : scroll, BorderLayout.CENTER);
         south.setVisible(!visible);
         body.revalidate();
@@ -408,10 +493,15 @@ public final class ChatPanel extends JPanel {
         if (messages.stream().noneMatch(message -> message.id() == messageId)) return;
         focusedMessageId = messageId;
         showSearch(false);
-        renderMessages();
+        renderMessages(false);
         SwingUtilities.invokeLater(() -> {
             JPanel row = messageRows.get(messageId);
-            if (row != null) row.scrollRectToVisible(new Rectangle(0, 0, row.getWidth(), row.getHeight()));
+            if (row == null) return;
+            scroll.validate();
+            messageList.validate();
+            int targetY = Math.max(0, row.getY() - Math.max(0,
+                    (scroll.getViewport().getHeight() - row.getHeight()) / 2));
+            scroll.getViewport().setViewPosition(new java.awt.Point(0, targetY));
         });
         // the highlight ring fades away after a moment
         Timer clear = new Timer(2600, event -> {
@@ -676,6 +766,22 @@ public final class ChatPanel extends JPanel {
                 : own ? FlowLayout.RIGHT : FlowLayout.LEFT, 0, 0));
         row.setOpaque(false);
         row.setAlignmentX(LEFT_ALIGNMENT);
+        if (selectingMessages) {
+            javax.swing.JCheckBox select = new javax.swing.JCheckBox();
+            select.setOpaque(false);
+            select.setSelected(selectedMessageIds.contains(message.id()));
+            select.setToolTipText("Chọn tin nhắn");
+            select.addActionListener(event -> {
+                if (select.isSelected() && selectedMessageIds.size() >= 100) {
+                    select.setSelected(false);
+                    return;
+                }
+                if (select.isSelected()) selectedMessageIds.add(message.id());
+                else selectedMessageIds.remove(message.id());
+                updateSelectionBar();
+            });
+            row.add(select);
+        }
         if (system) {
             JLabel label = new JLabel(content(message));
             label.setForeground(MUTED);
@@ -709,15 +815,15 @@ public final class ChatPanel extends JPanel {
         stack.add(bubble);
         stack.add(Box.createVerticalStrut(3));
         stack.add(time);
-        if (!own && message.senderId() != null && message.status() != ChatMessageStatus.DELETED) {
-            row.add(withMessageActions(stack, message.id()));
+        if (message.senderId() != null && !selectingMessages) {
+            row.add(withMessageActions(stack, message, own));
         } else {
             row.add(stack);
         }
         return row;
     }
 
-    private JPanel withMessageActions(JPanel message, long messageId) {
+    private JPanel withMessageActions(JPanel message, ChatMessage chatMessage, boolean own) {
         JPanel cluster = new JPanel(new BorderLayout(4, 0));
         cluster.setOpaque(false);
         cluster.add(message, BorderLayout.CENTER);
@@ -731,7 +837,11 @@ public final class ChatPanel extends JPanel {
         more.setVisible(false);
 
         StyledPopup menu = new StyledPopup();
-        menu.add(new PopupItem("Báo cáo spam", () -> promptSpamReport(messageId)));
+        if (!own && chatMessage.status() != ChatMessageStatus.DELETED)
+            menu.add(new PopupItem("Báo cáo spam", () -> promptSpamReport(chatMessage.id())));
+        menu.add(new PopupItem("Xóa phía tôi", () -> submitMessageAction(false, List.of(chatMessage.id()))));
+        if (own && chatMessage.status() != ChatMessageStatus.DELETED)
+            menu.add(new PopupItem("Thu hồi", () -> submitMessageAction(true, List.of(chatMessage.id()))));
         more.addActionListener(event -> menu.show(more, 0, more.getHeight()));
         MouseAdapter hover = new MouseAdapter() {
             @Override public void mouseEntered(MouseEvent event) {
@@ -924,7 +1034,7 @@ public final class ChatPanel extends JPanel {
     }
 
     private static String content(ChatMessage message) {
-        if (message.status() == ChatMessageStatus.DELETED) return "Tin nhắn đã bị xóa";
+        if (message.status() == ChatMessageStatus.DELETED) return "Tin nhắn đã thu hồi";
         if (message.content() != null && !message.content().isBlank()) return message.content();
         return switch (message.messageType()) {
             case IMAGE -> "Đã gửi hình ảnh";

@@ -90,9 +90,15 @@ public final class ChatRepository {
                     "SELECT id, type, created_by, created_at, updated_at FROM public.conversations "
                             + "WHERE id IN (" + mine + ") ORDER BY updated_at DESC", currentUserId));
             result.put("members", rows(connection,
-                    "SELECT conversation_id, user_id, member_role, joined_at, left_at, last_read_at "
+                    "SELECT conversation_id, user_id, member_role, joined_at, left_at, last_read_at, cleared_through_message_id "
                             + "FROM public.conversation_members WHERE conversation_id IN (" + mine + ") "
                             + "ORDER BY conversation_id, joined_at", currentUserId));
+            result.put("hiddenMessageIds", rows(connection,
+                    "SELECT h.message_id, m.conversation_id FROM public.message_hidden_for_users h "
+                            + "JOIN public.messages m ON m.id = h.message_id WHERE h.user_id = ?", currentUserId));
+            result.put("recalledMessageIds", rows(connection,
+                    "SELECT id FROM public.messages WHERE status = 'DELETED' AND conversation_id IN ("
+                            + mine + ")", currentUserId));
             result.put("groups", rows(connection,
                     "SELECT conversation_id, owner_id, name, avatar_url, description, created_at "
                             + "FROM public.group_details WHERE conversation_id IN (" + mine + ") "
@@ -106,20 +112,34 @@ public final class ChatRepository {
                         ) AS page_row
                         FROM public.messages m
                         WHERE m.conversation_id IN (""" + mine + """
-                        )
+                        ) AND m.id > (SELECT cm.cleared_through_message_id
+                            FROM public.conversation_members cm
+                            WHERE cm.conversation_id = m.conversation_id AND cm.user_id = ?)
+                          AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                              WHERE h.message_id = m.id AND h.user_id = ?)
                     ) recent
                     WHERE page_row <= ? ORDER BY created_at, id
-                    """, currentUserId, RECENT_MESSAGE_LIMIT);
+                    """, currentUserId, currentUserId, currentUserId, RECENT_MESSAGE_LIMIT);
             result.put("messages", recentMessages);
             result.put("attachments", attachmentsForMessages(connection, recentMessages));
-            result.put("messageCounts", rows(connection,
-                    "SELECT conversation_id, COUNT(*) AS message_count FROM public.messages "
-                            + "WHERE conversation_id IN (" + mine + ") GROUP BY conversation_id", currentUserId));
+            result.put("messageCounts", rows(connection, """
+                    SELECT m.conversation_id, COUNT(*) AS message_count
+                    FROM public.messages m JOIN public.conversation_members cm
+                      ON cm.conversation_id = m.conversation_id
+                    WHERE cm.user_id = ? AND cm.left_at IS NULL
+                      AND m.id > cm.cleared_through_message_id
+                      AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                          WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                    GROUP BY m.conversation_id
+                    """, currentUserId));
             result.put("unreadCounts", rows(connection, """
                     SELECT m.conversation_id, COUNT(*) AS unread_count
                     FROM public.messages m
                     JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
                     WHERE cm.user_id = ? AND cm.left_at IS NULL
+                      AND m.id > cm.cleared_through_message_id
+                      AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                          WHERE h.message_id = m.id AND h.user_id = cm.user_id)
                       AND m.sender_id IS NOT NULL AND m.sender_id <> ?
                       AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
                     GROUP BY m.conversation_id
@@ -135,6 +155,10 @@ public final class ChatRepository {
         try (Connection connection = config.openConnection()) {
             connection.setReadOnly(true);
             requireMember(connection, conversationId);
+            long clearedThrough = ((Number) rows(connection, """
+                    SELECT cleared_through_message_id FROM public.conversation_members
+                    WHERE conversation_id = ? AND user_id = ?
+                    """, conversationId, currentUserId).getFirst().get("cleared_through_message_id")).longValue();
             if (beforeId != null && rows(connection,
                     "SELECT id FROM public.messages WHERE id = ? AND conversation_id = ?",
                     beforeId, conversationId).isEmpty())
@@ -148,11 +172,14 @@ public final class ChatRepository {
             String sql = """
                     SELECT id, conversation_id, sender_id, reply_to_id, content, message_type,
                            status, created_at, edited_at
-                    FROM public.messages WHERE conversation_id = ?
+                    FROM public.messages m WHERE m.conversation_id = ? AND m.id > ?
+                      AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                          WHERE h.message_id = m.id AND h.user_id = ?)
                     """ + cursor + " ORDER BY created_at DESC, id DESC LIMIT ?";
             List<Map<String, Object>> descending = beforeId == null
-                    ? rows(connection, sql, conversationId, limit + 1)
-                    : rows(connection, sql, conversationId, beforeId, conversationId, limit + 1);
+                    ? rows(connection, sql, conversationId, clearedThrough, currentUserId, limit + 1)
+                    : rows(connection, sql, conversationId, clearedThrough, currentUserId,
+                            beforeId, conversationId, limit + 1);
             boolean hasMore = descending.size() > limit;
             if (hasMore) descending.removeLast();
             java.util.Collections.reverse(descending);
@@ -165,12 +192,92 @@ public final class ChatRepository {
         }
     }
 
+    public void clearHistory(long conversationId) throws SQLException {
+        try (Connection connection = config.openConnection()) {
+            if (execute(connection, """
+                    UPDATE public.conversation_members cm
+                    SET cleared_through_message_id = GREATEST(cm.cleared_through_message_id,
+                        COALESCE((SELECT MAX(id) FROM public.messages WHERE conversation_id = ?), 0)),
+                        last_read_at = CURRENT_TIMESTAMP(3)
+                    WHERE cm.conversation_id = ? AND cm.user_id = ? AND cm.left_at IS NULL
+                    """, conversationId, conversationId, currentUserId) != 1)
+                throw new IllegalArgumentException("Conversation unavailable");
+        }
+    }
+
+    public void hideMessages(long conversationId, List<Long> messageIds) throws SQLException {
+        List<Long> ids = checkedMessageIds(messageIds);
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                requireMember(connection, conversationId);
+                validateMessages(connection, conversationId, ids, false);
+                for (long id : ids) execute(connection, """
+                        INSERT INTO public.message_hidden_for_users (user_id, message_id)
+                        VALUES (?, ?) ON CONFLICT (user_id, message_id) DO NOTHING
+                        """, currentUserId, id);
+                connection.commit();
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    public Set<Long> recallMessages(long conversationId, List<Long> messageIds) throws SQLException {
+        List<Long> ids = checkedMessageIds(messageIds);
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                requireMember(connection, conversationId);
+                validateMessages(connection, conversationId, ids, true);
+                for (long id : ids) {
+                    execute(connection, """
+                            UPDATE public.messages SET status = 'DELETED', content = '',
+                                edited_at = CURRENT_TIMESTAMP(3) WHERE id = ?
+                            """, id);
+                    execute(connection, "DELETE FROM public.message_attachments WHERE message_id = ?", id);
+                }
+                Set<Long> recipients = conversationMemberIds(connection, conversationId);
+                connection.commit();
+                return recipients;
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    private static List<Long> checkedMessageIds(List<Long> messageIds) {
+        if (messageIds == null || messageIds.isEmpty() || messageIds.size() > 100
+                || messageIds.stream().anyMatch(id -> id == null || id <= 0)
+                || messageIds.stream().distinct().count() != messageIds.size())
+            throw new IllegalArgumentException("Select 1 to 100 distinct messages");
+        return messageIds;
+    }
+
+    private void validateMessages(Connection connection, long conversationId,
+                                  List<Long> ids, boolean ownOnly) throws SQLException {
+        String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+        Object[] parameters = new Object[ids.size() + 1];
+        parameters[0] = conversationId;
+        for (int index = 0; index < ids.size(); index++) parameters[index + 1] = ids.get(index);
+        var found = rows(connection, "SELECT id, sender_id, status FROM public.messages "
+                + "WHERE conversation_id = ? AND id IN (" + placeholders + ") FOR UPDATE", parameters);
+        if (found.size() != ids.size() || ownOnly && found.stream().anyMatch(row ->
+                row.get("sender_id") == null
+                        || ((Number) row.get("sender_id")).longValue() != currentUserId
+                        || "DELETED".equals(row.get("status"))))
+            throw new IllegalArgumentException("Message unavailable");
+    }
+
     private static List<Map<String, Object>> attachmentsForMessages(Connection connection,
                                                                      List<Map<String, Object>> messages)
             throws SQLException {
-        if (messages.isEmpty()) return List.of();
-        String placeholders = String.join(",", java.util.Collections.nCopies(messages.size(), "?"));
-        Object[] ids = messages.stream().map(message -> message.get("id")).toArray();
+        Object[] ids = messages.stream().filter(message -> !"DELETED".equals(message.get("status")))
+                .map(message -> message.get("id")).toArray();
+        if (ids.length == 0) return List.of();
+        String placeholders = String.join(",", java.util.Collections.nCopies(ids.length, "?"));
         return rows(connection, "SELECT id, message_id, file_name, file_url, mime_type, file_size "
                 + "FROM public.message_attachments WHERE message_id IN (" + placeholders + ") ORDER BY id", ids);
     }

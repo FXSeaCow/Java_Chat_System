@@ -70,6 +70,44 @@ public final class MockChatStoreSmokeTest {
         } catch (IllegalArgumentException expected) {
             // Own messages cannot be reported.
         }
+        MockChatStore cleared = new MockChatStore();
+        List<com.javachat.shared.model.ChatMessage> oldHistory = cleared.messages(1L);
+        int otherHistoryCount = cleared.messages(4L).size();
+        cleared.clearHistory(1L);
+        check(cleared.messages(1L).isEmpty() && !cleared.hasOlderHistory(1L),
+                "cleared conversation has no visible history");
+        cleared.addHistoryPage(1L, oldHistory, false);
+        check(cleared.messages(1L).isEmpty(), "old history cannot return through paging");
+        check(cleared.messages(4L).size() == otherHistoryCount,
+                "clearing one conversation keeps other conversations");
+        cleared.send(new MessageSendRequest(1L, UUID.randomUUID(), null,
+                ChatMessageType.TEXT, "New message", List.of()));
+        check(cleared.messages(1L).size() == 1, "new messages remain visible after clearing");
+        MockChatStore actions = new MockChatStore();
+        long hiddenId = actions.messages(1L).getFirst().id();
+        var hiddenMessage = actions.messages(1L).getFirst();
+        int remaining = actions.messages(1L).size() - 1;
+        actions.hideMessagesLocal(List.of(hiddenId));
+        actions.addHistoryPage(1L, List.of(hiddenMessage), false);
+        check(actions.messages(1L).size() == remaining, "hidden message does not return through paging");
+        long recalledId = actions.messages(1L).getFirst().id();
+        var originalMessage = actions.messages(1L).getFirst();
+        actions.recallMessagesLocal(List.of(recalledId));
+        actions.addHistoryPage(1L, List.of(originalMessage), false);
+        check(actions.messages(1L).getFirst().status() == com.javachat.shared.model.ChatMessageStatus.DELETED
+                        && actions.messages(1L).getFirst().content().isEmpty(),
+                "recalled message content cannot return through stale paging");
+        MockChatStore missedEvent = new MockChatStore();
+        long missedId = missedEvent.messages(1L).getFirst().id();
+        missedEvent.mergeLiveSnapshot(MockChatStore.fromSnapshot(Map.of(
+                "currentUserId", 1L, "users", List.of(), "friendships", List.of(),
+                "conversations", List.of(), "members", List.of(), "groups", List.of(),
+                "messages", List.of(), "attachments", List.of(),
+                "recalledMessageIds", List.of(Map.of("id", missedId)))));
+        check(missedEvent.messages(1L).getFirst().status()
+                        == com.javachat.shared.model.ChatMessageStatus.DELETED
+                        && missedEvent.messages(1L).getFirst().content().isEmpty(),
+                "snapshot removes content when a recall event was missed");
         System.out.println("MockChatStoreSmokeTest passed");
     }
 
