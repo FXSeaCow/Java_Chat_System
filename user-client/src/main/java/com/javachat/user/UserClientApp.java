@@ -468,8 +468,23 @@ public final class UserClientApp {
                     refresh(frame, current.get());
                 }));
         });
-        frame.setAiSuggestionListener(request -> frame.setAiSuggestionError(request.conversationId(),
-                    "Gợi ý AI chưa được kết nối với server."));
+        frame.setAiSuggestionListener(request -> CompletableFuture.supplyAsync(() -> {
+            try {
+                return api.aiChat(request);
+            } catch (java.io.IOException error) {
+                throw new CompletionException(error);
+            }
+        }).whenComplete((result, error) -> SwingUtilities.invokeLater(() -> {
+            if (!frame.isDisplayable()) return;
+            if (error == null) {
+                frame.setAiSuggestionResult(request.conversationId(), result);
+            } else {
+                Throwable cause = error.getCause();
+                String message = cause instanceof LiveApiClient.ApiException apiError
+                        ? apiError.getMessage() : "Không thể kết nối dịch vụ AI. Hãy thử lại.";
+                frame.setAiSuggestionError(request.conversationId(), message);
+            }
+        })));
             frame.setNetworkStatus("Đang kết nối realtime…", false);
             SocketApiClient events = api.openSocket(event -> {
                 if (event.type() == MessageType.USER_PRESENCE_CHANGED_EVENT) {

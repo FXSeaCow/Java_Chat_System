@@ -6,6 +6,7 @@ import com.javachat.server.database.AdminRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.net.TcpServer;
 import com.javachat.server.net.ServerMessageRouter;
+import com.javachat.shared.dto.AiDtos;
 import com.javachat.shared.json.Json;
 import com.javachat.shared.protocol.MessageType;
 import com.sun.net.httpserver.HttpExchange;
@@ -53,7 +54,8 @@ public final class ServerApp {
         var mail = new SmtpMailSender(settings);
         var registrationOtp = new RegistrationOtp(mail);
         var resetOtp = new RegistrationOtp(mail);
-        server.createContext("/api/", exchange -> handle(exchange, databaseConfig, accounts, registrationOtp, resetOtp));
+        var ai = new AiService(databaseConfig, settings);
+        server.createContext("/api/", exchange -> handle(exchange, databaseConfig, accounts, registrationOtp, resetOtp, ai));
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         int tcpPort = Integer.parseInt(System.getenv().getOrDefault(
                 "JAVA_CHAT_TCP_PORT", settings.getProperty("server.tcp.port", "9090")).trim());
@@ -85,7 +87,7 @@ public final class ServerApp {
             }
         });
         TCP_SERVER = tcpServer;
-        tcpServer.setRequestHandler(new ServerMessageRouter(databaseConfig, tcpServer, PRESENCE::onlineUserIds));
+        tcpServer.setRequestHandler(new ServerMessageRouter(databaseConfig, tcpServer, PRESENCE::onlineUserIds, ai));
         PRESENCE.setListener((userId, status) -> {
             try {
                 Set<Long> friends = Set.copyOf(new ChatRepository(databaseConfig, userId)
@@ -114,7 +116,7 @@ public final class ServerApp {
 
     private static void handle(HttpExchange exchange, DatabaseConfig databaseConfig,
                                AccountRepository accounts, RegistrationOtp registrationOtp,
-                               RegistrationOtp resetOtp) throws IOException {
+                               RegistrationOtp resetOtp, AiService ai) throws IOException {
         try {
             String path = exchange.getRequestURI().getPath();
             String method = exchange.getRequestMethod();
@@ -300,6 +302,19 @@ public final class ServerApp {
             }
             ChatRepository repository = new ChatRepository(databaseConfig, userId);
             switch (path) {
+                case "/api/ai/chat" -> {
+                    AiDtos.Action action;
+                    try {
+                        action = AiDtos.Action.valueOf(string(body, "action"));
+                    } catch (IllegalArgumentException error) {
+                        throw new IllegalArgumentException("Invalid AI action");
+                    }
+                    AiDtos.ChatResponse result = ai.generate(userId, new AiDtos.ChatRequest(
+                            number(body, "conversationId"), string(body, "prompt"), action));
+                    respond(exchange, 200, Map.of("requestId", result.requestId(),
+                            "response", result.response(), "model", result.model(),
+                            "inputTokens", result.inputTokens(), "outputTokens", result.outputTokens()));
+                }
                 case "/api/encryption/identity" -> {
                     repository.registerEncryptionIdentity(string(body, "publicKey"));
                     respond(exchange, 200, Map.of("ok", true));
@@ -436,6 +451,8 @@ public final class ServerApp {
                 }
                 default -> respond(exchange, 404, Map.of("error", "Unknown API endpoint"));
             }
+        } catch (AiService.AiUnavailable error) {
+            respond(exchange, 503, Map.of("error", error.getMessage()));
         } catch (RegistrationOtp.Rejected error) {
             respond(exchange, error.status, Map.of("error", error.getMessage()));
         } catch (AccountRepository.AuthenticationException error) {

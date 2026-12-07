@@ -4,11 +4,14 @@ import com.google.gson.JsonElement;
 import com.javachat.server.database.ChatRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.database.ModelRepository;
+import com.javachat.server.AiService;
 import com.javachat.shared.dto.AuthDtos;
 import com.javachat.shared.dto.ChatDtos;
 import com.javachat.shared.dto.FriendDtos;
 import com.javachat.shared.dto.GroupDtos;
 import com.javachat.shared.dto.AdminDtos;
+import com.javachat.shared.dto.AiDtos;
+import com.javachat.shared.dto.CommonDtos;
 import com.javachat.shared.json.ProtocolJson;
 import com.javachat.shared.model.ChatMessage;
 import com.javachat.shared.model.ChatMessageType;
@@ -34,12 +37,15 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
     private final ModelRepository models;
     private final TcpServer server;
     private final Supplier<Set<Long>> onlineUsers;
+    private final AiService aiService;
 
-    public ServerMessageRouter(DatabaseConfig config, TcpServer server, Supplier<Set<Long>> onlineUsers) {
+    public ServerMessageRouter(DatabaseConfig config, TcpServer server, Supplier<Set<Long>> onlineUsers,
+                               AiService aiService) {
         this.config = config;
         this.models = new ModelRepository(config);
         this.server = server;
         this.onlineUsers = onlineUsers;
+        this.aiService = aiService;
     }
 
     @Override
@@ -276,9 +282,14 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
         throw new UnsupportedOperationException(type.name());
     }
 
-    private TcpServer.Result ai(JsonElement payload, long userId) {
-        ProtocolJson.payload(payload, com.javachat.shared.dto.AiDtos.ChatRequest.class);
-        throw new UnsupportedOperationException("AI handler is not configured");
+    private TcpServer.Result ai(JsonElement payload, long userId) throws SQLException {
+        AiDtos.ChatRequest request = ProtocolJson.payload(payload, AiDtos.ChatRequest.class);
+        try {
+            return result(MessageType.AI_CHAT_RESPONSE, aiService.generate(userId, request));
+        } catch (AiService.AiUnavailable error) {
+            return result(MessageType.ERROR_RESPONSE,
+                    new CommonDtos.ErrorPayload("AI_UNAVAILABLE", error.getMessage(), null));
+        }
     }
 
     private GroupDtos.GroupResponse groupResponse(long id) throws SQLException {

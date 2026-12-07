@@ -23,6 +23,31 @@ Chỉ chạy `database/seed.sql` trên cơ sở dữ liệu mới, trống để
 Để dùng OTP đăng ký hoặc đặt lại mật khẩu, điền thêm `email.smtp.username` và
 `email.smtp.app_password` trong cùng file cấu hình.
 
+## Trợ lý AI cho tin nhắn
+
+Điền ba giá trị sau trong `config.properties` trên máy chạy server:
+
+```properties
+ai.api_url=https://api.openai.com/v1/chat/completions
+ai.api_key=YOUR_API_KEY
+ai.model=YOUR_MODEL
+```
+
+Có thể dùng biến môi trường `JAVA_CHAT_AI_API_URL`, `JAVA_CHAT_AI_API_KEY` và
+`JAVA_CHAT_AI_MODEL` thay thế. URL phải là endpoint Chat Completions tương thích
+OpenAI. Khóa API chỉ nằm trên server; không đưa khóa vào user client. Khởi động
+lại server sau khi cấu hình.
+
+Trong cửa sổ chat, mở bảng AI, gõ nội dung trực tiếp vào ô trắng rồi bấm
+**Tạo gợi ý** hoặc **Chỉnh bản nháp**. Tạo gợi ý cũng có thể dùng tối đa 6 tin
+gần đây làm ngữ cảnh, kể cả khi ô trắng đang trống.
+Kết quả thay nội dung trong ô này và có thể sửa tiếp. Bấm **Chèn vào ô nhập**
+trước khi gửi. Nội dung dùng cho yêu cầu AI được gửi đến nhà cung cấp và
+ghi trong bảng `ai_requests`; kể cả khi đó là tin nhắn nhóm đã giải mã trên client.
+API `POST /api/ai/chat` cần Bearer token, nhận `conversationId`, `action`
+(`SUGGEST` hoặc `REWRITE`) và `prompt`, rồi trả `requestId`, `response`, `model`
+và số token. Server chỉ cho phép thành viên hiện tại của hội thoại gọi API này.
+
 Kiểm tra kết nối khi cần:
 
 ```powershell
