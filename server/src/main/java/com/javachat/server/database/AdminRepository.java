@@ -129,17 +129,56 @@ public final class AdminRepository {
                     ORDER BY l.created_at DESC
                     """));
             data.put("activeUsers", rows(connection, """
-                    SELECT u.id, u.display_name, u.username,
-                           MAX(s.logged_in_at) AS last_login,
-                           COUNT(DISTINCT s.id) FILTER (WHERE s.logged_out_at IS NULL
-                               AND s.expires_at > CURRENT_TIMESTAMP) AS session_count,
-                           (SELECT COUNT(*) FROM public.messages m WHERE m.sender_id = u.id
-                               AND m.created_at >= CURRENT_DATE) AS messages_today
-                    FROM public.users u JOIN public.auth_sessions s ON s.user_id = u.id
-                    WHERE u.role = 'USER' AND u.status = 'ACTIVE'
-                      AND s.logged_out_at IS NULL AND s.expires_at > CURRENT_TIMESTAMP
-                    GROUP BY u.id, u.display_name, u.username
-                    ORDER BY last_login DESC LIMIT 500
+                    WITH periods(label, days, position) AS (
+                        VALUES ('7 ngày', 7, 1), ('30 ngày', 30, 2), ('90 ngày', 90, 3),
+                               ('365 ngày', 365, 4), ('Toàn bộ', NULL::integer, 5)
+                    ), listed AS (
+                        SELECT id, display_name, username, created_at
+                        FROM public.users
+                        WHERE role = 'USER' AND status <> 'DELETED'
+                        ORDER BY created_at DESC LIMIT 500
+                    )
+                    SELECT u.id, u.display_name, u.username, u.created_at,
+                           p.label AS period, p.position AS period_position,
+                           (SELECT COUNT(*) FROM public.app_open_events ao
+                            WHERE ao.user_id = u.id AND (p.days IS NULL OR
+                                  ao.opened_at >= CURRENT_TIMESTAMP - p.days * INTERVAL '1 day')) AS app_open_count,
+                           (SELECT COUNT(DISTINCT other.user_id)
+                            FROM public.messages m
+                            JOIN public.conversations c ON c.id = m.conversation_id AND c.type = 'DIRECT'
+                            JOIN public.conversation_members other ON other.conversation_id = c.id
+                                 AND other.user_id <> u.id
+                            WHERE m.sender_id = u.id AND (p.days IS NULL OR
+                                  m.created_at >= CURRENT_TIMESTAMP - p.days * INTERVAL '1 day')) AS chat_user_count,
+                           (SELECT COUNT(DISTINCT m.conversation_id)
+                            FROM public.messages m
+                            JOIN public.conversations c ON c.id = m.conversation_id AND c.type = 'GROUP'
+                            WHERE m.sender_id = u.id AND (p.days IS NULL OR
+                                  m.created_at >= CURRENT_TIMESTAMP - p.days * INTERVAL '1 day')) AS group_chat_count,
+                           (SELECT MAX(activity_at) FROM (
+                               SELECT MAX(ao.opened_at) AS activity_at FROM public.app_open_events ao
+                               WHERE ao.user_id = u.id
+                               UNION ALL
+                               SELECT MAX(m.created_at) FROM public.messages m WHERE m.sender_id = u.id
+                           ) latest) AS last_activity
+                    FROM listed u CROSS JOIN periods p
+                    ORDER BY p.position, lower(u.display_name), u.id
+                    """));
+            data.put("activeUserTrend", rows(connection, """
+                    WITH months AS (
+                        SELECT generate_series(date_trunc('year', CURRENT_DATE) - INTERVAL '4 years',
+                                               date_trunc('year', CURRENT_DATE) + INTERVAL '11 months',
+                                               INTERVAL '1 month') AS month
+                    ), activities AS (
+                        SELECT user_id, opened_at AS activity_at FROM public.app_open_events
+                        UNION ALL
+                        SELECT sender_id AS user_id, created_at AS activity_at FROM public.messages
+                    )
+                    SELECT m.month::date AS month, COUNT(DISTINCT a.user_id) AS active_users
+                    FROM months m
+                    LEFT JOIN activities a ON a.activity_at >= m.month
+                         AND a.activity_at < m.month + INTERVAL '1 month'
+                    GROUP BY m.month ORDER BY m.month
                     """));
             data.put("registrationTrend", rows(connection, """
                     SELECT day::date AS day,

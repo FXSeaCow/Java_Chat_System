@@ -189,7 +189,8 @@ public final class AdminFrame extends JFrame {
                 this::createUser, this::editUser, this::deleteUser), "users");
         cards.add(new FriendStatisticsPanel(AdminData.rows(snapshot, "friendStats")), "friend-stats");
         cards.add(new NewUserPanel(AdminData.rows(snapshot, "newUsers")), "new-users");
-        cards.add(new ActiveUserPanel(AdminData.rows(snapshot, "activeUsers")), "active-users");
+        cards.add(new ActiveUserPanel(AdminData.rows(snapshot, "activeUsers"),
+                AdminData.rows(snapshot, "activeUserTrend")), "active-users");
         cards.add(new RegistrationChartPanel(AdminData.rows(snapshot, "registrationTrend")), "chart");
         cards.revalidate();
         cards.repaint();
