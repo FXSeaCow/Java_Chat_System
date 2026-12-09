@@ -142,15 +142,13 @@ public final class AdminRepository {
                     ORDER BY last_login DESC LIMIT 500
                     """));
             data.put("registrationTrend", rows(connection, """
-                    SELECT day::date AS day,
+                    SELECT month::date AS month,
                            (SELECT COUNT(*) FROM public.users u WHERE u.role = 'USER'
-                               AND u.created_at >= day AND u.created_at < day + INTERVAL '1 day') AS registrations,
-                           (SELECT COUNT(s.id) FROM public.auth_sessions s
-                               JOIN public.users u ON u.id = s.user_id AND u.role = 'USER'
-                               WHERE s.logged_in_at >= day AND s.logged_in_at < day + INTERVAL '1 day') AS logins
-                    FROM generate_series(CURRENT_DATE - INTERVAL '89 days', CURRENT_DATE,
-                                         INTERVAL '1 day') AS day
-                    ORDER BY day
+                               AND u.created_at >= month AND u.created_at < month + INTERVAL '1 month') AS registrations
+                    FROM generate_series(date_trunc('year', CURRENT_DATE) - INTERVAL '4 years',
+                                         date_trunc('year', CURRENT_DATE) + INTERVAL '11 months',
+                                         INTERVAL '1 month') AS month
+                    ORDER BY month
                     """));
             return data;
         }
