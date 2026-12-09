@@ -1,5 +1,7 @@
 package com.javachat.user.ui.groups;
 
+import com.javachat.user.ui.EChatDialog;
+
 import com.javachat.shared.model.User;
 import com.javachat.user.ui.chat.ChatTheme;
 
@@ -40,34 +42,7 @@ final class GroupUi {
     private GroupUi() { }
 
     static void confirm(Component owner, String heading, String message, String action, Runnable confirmed) {
-        JDialog dialog = new JDialog(SwingUtilities.getWindowAncestor(owner), heading,
-                Dialog.ModalityType.APPLICATION_MODAL);
-        dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        JPanel card = new JPanel(new BorderLayout(0, 18));
-        card.setBackground(CARD);
-        card.setBorder(BorderFactory.createEmptyBorder(22, 24, 20, 24));
-        JLabel detail = section(message);
-        detail.putClientProperty("html.disable", true);
-        card.add(detail, BorderLayout.CENTER);
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        buttons.setOpaque(false);
-        Btn cancel = new Btn("Hủy", Kind.SOFT);
-        Btn confirm = new Btn(action, Kind.DANGER);
-        cancel.addActionListener(event -> dialog.dispose());
-        confirm.addActionListener(event -> {
-            dialog.dispose();
-            confirmed.run();
-        });
-        buttons.add(cancel);
-        buttons.add(confirm);
-        card.add(buttons, BorderLayout.SOUTH);
-        dialog.setContentPane(card);
-        card.registerKeyboardAction(event -> dialog.dispose(), KeyStroke.getKeyStroke("ESCAPE"),
-                JComponent.WHEN_IN_FOCUSED_WINDOW);
-        dialog.getRootPane().setDefaultButton(cancel);
-        dialog.pack();
-        dialog.setLocationRelativeTo(owner);
-        dialog.setVisible(true);
+        if (EChatDialog.confirm(owner, heading, message, action, true)) confirmed.run();
     }
 
     static Font font(int style, int size) { return new Font(Font.SANS_SERIF, style, size); }

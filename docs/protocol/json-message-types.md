@@ -124,7 +124,7 @@ chúng không được lưu vào cơ sở dữ liệu.
 
 | Type | Kind | Mục đích |
 |---|---|---|
-| `AI_CHAT_REQUEST` | Request | Gửi prompt và conversation context đến trợ lý AI. |
+| `AI_CHAT_REQUEST` | Request | Gửi `conversationId`, `action` (`SUGGEST` hoặc `REWRITE`) và `prompt` đến trợ lý AI. |
 | `AI_CHAT_RESPONSE` | Response | Trả nội dung AI và token usage. |
 
 ### 3.7 Report và admin

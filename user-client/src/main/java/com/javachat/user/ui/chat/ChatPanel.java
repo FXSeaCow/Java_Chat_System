@@ -1,6 +1,7 @@
 package com.javachat.user.ui.chat;
 
 import com.javachat.shared.dto.ChatDtos.ConversationSummary;
+import com.javachat.user.ui.EChatDialog;
 import com.javachat.shared.dto.ChatDtos.MessageSendRequest;
 import com.javachat.shared.dto.AiDtos;
 import com.javachat.shared.model.ChatMessage;
@@ -18,7 +19,6 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollBar;
@@ -117,6 +117,8 @@ public final class ChatPanel extends JPanel {
             g.dispose();
         }
     };
+    private final JLabel blockedNotice = new JLabel("Không thể nhắn tin 1-1 vì tài khoản này đã bị chặn.");
+    private boolean conversationBlocked;
     private final JButton sendButton = new SendButton();
     private final JButton loadOlder = new JButton("Tải tin nhắn cũ");
     private final JLabel empty = new JLabel("Chưa có tin nhắn. Hãy bắt đầu cuộc trò chuyện!", SwingConstants.CENTER);
@@ -176,6 +178,8 @@ public final class ChatPanel extends JPanel {
     }
     private Consumer<AiDtos.ChatRequest> aiSuggestionListener;
     private boolean aiLoading;
+    private AiDtos.Action aiAction = AiDtos.Action.SUGGEST;
+    private String draftAtAiRequest = "";
 
     public ChatPanel() {
         super(new BorderLayout());
@@ -209,7 +213,8 @@ public final class ChatPanel extends JPanel {
         south.add(footer, BorderLayout.SOUTH);
         south.setBackground(CANVAS);
         aiPanel.setVisible(false);
-        aiPanel.setGenerateAction(this::requestAiSuggestion);
+        aiPanel.setGenerateAction(() -> requestAiSuggestion(AiDtos.Action.SUGGEST));
+        aiPanel.setRewriteAction(() -> requestAiSuggestion(AiDtos.Action.REWRITE));
         aiPanel.setInsertAction(this::insertAiSuggestion);
         aiPanel.setCloseAction(() -> aiPanel.setVisible(false));
         add(south, BorderLayout.SOUTH);
@@ -237,6 +242,16 @@ public final class ChatPanel extends JPanel {
     public void setSendListener(Consumer<MessageSendRequest> listener) {
         sendListener = listener;
         updateSendState();
+    }
+
+    public void setConversationBlocked(long conversationId, boolean blocked) {
+        if (conversationId != conversationId()) return;
+        conversationBlocked = blocked;
+        composer.setEditable(!blocked);
+        blockedNotice.setVisible(blocked);
+        updateSendState();
+        footer.revalidate();
+        footer.repaint();
     }
 
     public void setLoadOlderListener(LongConsumer listener) {
@@ -275,7 +290,7 @@ public final class ChatPanel extends JPanel {
         if (response == null || response.response() == null || response.response().isBlank()) {
             aiPanel.setError("AI không trả về gợi ý. Hãy thử lại.");
         } else {
-            aiPanel.setSuggestion(response.response(), response.model());
+            aiPanel.setSuggestion(response.response());
         }
     }
 
@@ -294,6 +309,9 @@ public final class ChatPanel extends JPanel {
         boolean changed = conversationId() != item.conversation().id();
         conversation = item;
         if (changed) {
+            conversationBlocked = false;
+            composer.setEditable(true);
+            blockedNotice.setVisible(false);
             selectingMessages = false;
             selectedMessageIds.clear();
             updateSelectionBar();
@@ -418,15 +436,15 @@ public final class ChatPanel extends JPanel {
         StyledPopup menu = new StyledPopup();
         menu.add(new PopupItem("Tìm trong hội thoại", () -> showSearch(true)));
         menu.add(new PopupItem("Gợi ý AI", () -> {
+            aiPanel.prepareDraft(composer.getText());
             aiPanel.setVisible(true);
             south.revalidate();
         }));
         menu.add(new PopupItem("Xóa toàn bộ lịch sử chat", () -> {
-            if (JOptionPane.showConfirmDialog(this,
+            if (EChatDialog.confirm(this, "Xác nhận xóa lịch sử",
                     "Xóa toàn bộ lịch sử hội thoại này chỉ với tài khoản của bạn?\n"
                             + "Người khác vẫn xem được tin nhắn cũ. Bạn không thể khôi phục lịch sử đã xóa.",
-                    "Xác nhận xóa lịch sử", JOptionPane.YES_NO_OPTION,
-                    JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION)
+                    "Xóa lịch sử", true))
                 clearHistoryListener.accept(item.conversation().id());
         }));
         menu.add(new PopupItem("Chọn nhiều tin nhắn", () -> setSelectingMessages(true)));
@@ -460,10 +478,9 @@ public final class ChatPanel extends JPanel {
                         && message.status() != ChatMessageStatus.DELETED)) return;
         String verb = recall ? "Thu hồi" : "Xóa phía tôi";
         String scope = recall ? "mọi thành viên sẽ không còn thấy nội dung" : "chỉ tài khoản của bạn không còn thấy tin";
-        if (JOptionPane.showConfirmDialog(this,
+        if (!EChatDialog.confirm(this, "Xác nhận " + verb.toLowerCase(),
                 verb + " " + ids.size() + " tin nhắn? Sau thao tác, " + scope + ".",
-                "Xác nhận " + verb.toLowerCase(), JOptionPane.YES_NO_OPTION,
-                JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return;
+                verb, true)) return;
         if (recall) recallMessagesListener.accept(conversationId(), ids);
         else hideMessagesListener.accept(conversationId(), ids);
         if (selectingMessages) setSelectingMessages(false);
@@ -522,6 +539,11 @@ public final class ChatPanel extends JPanel {
         JPanel footer = new JPanel(new BorderLayout());
         footer.setBackground(CANVAS);
         footer.setBorder(BorderFactory.createEmptyBorder(10, 18, 16, 18));
+        blockedNotice.setForeground(DANGER);
+        blockedNotice.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+        blockedNotice.setBorder(BorderFactory.createEmptyBorder(0, 4, 8, 0));
+        blockedNotice.setVisible(false);
+        footer.add(blockedNotice, BorderLayout.NORTH);
         Bubble input = new Bubble(INPUT, 24);
         input.setShadow(true);
         input.setLayout(new BorderLayout(6, 0));
@@ -552,7 +574,9 @@ public final class ChatPanel extends JPanel {
 
         JButton aiButton = new IconButton(Glyph.SPARKLE, "Gợi ý AI");
         aiButton.addActionListener(event -> {
-            aiPanel.setVisible(!aiPanel.isVisible());
+            boolean show = !aiPanel.isVisible();
+            if (show) aiPanel.prepareDraft(composer.getText());
+            aiPanel.setVisible(show);
             south.revalidate();
         });
         input.add(centered(0, aiButton), BorderLayout.WEST);
@@ -581,34 +605,57 @@ public final class ChatPanel extends JPanel {
     }
 
     private void updateSendState() {
-        sendButton.setEnabled(conversation != null && sendListener != null && !composer.getText().isBlank());
+        sendButton.setEnabled(conversation != null && sendListener != null
+                && !conversationBlocked && !composer.getText().isBlank());
     }
 
-    private void requestAiSuggestion() {
+    private void requestAiSuggestion(AiDtos.Action action) {
         if (conversation == null || aiLoading) return;
         if (aiSuggestionListener == null) {
             aiPanel.reset(false);
             return;
         }
-        List<ChatMessage> context = messages.stream()
-                .filter(message -> message.messageType() == ChatMessageType.TEXT
-                        && message.status() != ChatMessageStatus.DELETED
-                        && message.content() != null && !message.content().isBlank())
-                .toList();
-        if (context.isEmpty()) {
-            aiPanel.setError("Chưa có tin nhắn để tạo gợi ý.");
+        String draft = aiPanel.draft().strip();
+        if (draft.isEmpty()) draft = composer.getText().strip();
+        if (action == AiDtos.Action.REWRITE && draft.isEmpty()) {
+            aiPanel.setError("Hãy nhập bản nháp trước khi chỉnh.");
             return;
         }
-        StringBuilder prompt = new StringBuilder("Dựa trên hội thoại sau, gợi ý một câu trả lời ngắn gọn, tự nhiên bằng tiếng Việt. "
-                + "Chỉ trả về nội dung tin nhắn, không giải thích.\n");
-        for (ChatMessage message : context.subList(Math.max(0, context.size() - 6), context.size())) {
-            prompt.append(message.senderId() != null && message.senderId() == currentUserId ? "Bạn: " : "Người kia: ")
-                    .append(message.content().strip()).append('\n');
+        String prompt;
+        if (action == AiDtos.Action.REWRITE) {
+            prompt = draft;
+        } else {
+            List<ChatMessage> context = messages.stream()
+                    .filter(message -> message.messageType() == ChatMessageType.TEXT
+                            && message.status() != ChatMessageStatus.DELETED
+                            && message.content() != null && !message.content().isBlank())
+                    .toList();
+            if (context.isEmpty() && draft.isEmpty()) {
+                aiPanel.setError("Hãy nhập ý muốn nhắn hoặc mở hội thoại đã có tin nhắn.");
+                return;
+            }
+            StringBuilder contextPrompt = new StringBuilder("Gợi ý một câu trả lời ngắn gọn, tự nhiên bằng tiếng Việt. "
+                    + "Chỉ trả về nội dung tin nhắn, không giải thích.\n");
+            if (!context.isEmpty()) contextPrompt.append("Hội thoại:\n");
+            for (ChatMessage message : context.subList(Math.max(0, context.size() - 6), context.size())) {
+                String content = message.content().strip();
+                if (content.length() > 500) content = content.substring(content.length() - 500);
+                contextPrompt.append(message.senderId() != null && message.senderId() == currentUserId ? "Bạn: " : "Người kia: ")
+                        .append(content).append('\n');
+            }
+            if (!draft.isEmpty()) contextPrompt.append("Ý muốn nhắn:\n").append(draft).append('\n');
+            prompt = contextPrompt.toString();
         }
+        if (prompt.length() > 4_000) {
+            aiPanel.setError("Bản nháp quá dài để xử lý bằng AI (tối đa 4.000 ký tự).");
+            return;
+        }
+        aiAction = action;
+        draftAtAiRequest = composer.getText();
         aiLoading = true;
-        aiPanel.setLoading();
+        aiPanel.setLoading(action == AiDtos.Action.REWRITE);
         try {
-            aiSuggestionListener.accept(new AiDtos.ChatRequest(conversationId(), prompt.toString()));
+            aiSuggestionListener.accept(new AiDtos.ChatRequest(conversationId(), prompt, action));
         } catch (RuntimeException exception) {
             aiLoading = false;
             aiPanel.setError("Không thể gửi yêu cầu gợi ý. Hãy thử lại.");
@@ -618,14 +665,26 @@ public final class ChatPanel extends JPanel {
     private void insertAiSuggestion() {
         String text = aiPanel.suggestion().strip();
         if (text.isEmpty()) return;
+        if (aiAction == AiDtos.Action.REWRITE) {
+            if (!composer.getText().equals(draftAtAiRequest)) {
+                aiPanel.setError("Bản nháp đã thay đổi. Hãy bấm Chỉnh bản nháp lần nữa.");
+                return;
+            }
+            composer.setText(text);
+            composer.requestFocusInWindow();
+            aiPanel.reset(aiSuggestionListener != null);
+            aiPanel.setVisible(false);
+            return;
+        }
         String draft = composer.getText();
         composer.setText(draft.isBlank() ? text : draft.stripTrailing() + "\n" + text);
         composer.requestFocusInWindow();
+        aiPanel.reset(aiSuggestionListener != null);
         aiPanel.setVisible(false);
     }
 
     private void sendMessage() {
-        if (conversation == null || sendListener == null) return;
+        if (conversation == null || sendListener == null || conversationBlocked) return;
         String content = composer.getText().strip();
         if (content.isEmpty()) return;
         MessageSendRequest request = new MessageSendRequest(conversationId(), UUID.randomUUID(), null,

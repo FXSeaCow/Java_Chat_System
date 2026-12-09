@@ -41,4 +41,8 @@ bè online, logout, mất kết nối hoặc hết hạn. `UserClientApp` chuy�
 `MainFrame.applyPresence(...)` trên Swing event thread; lần tải HTTP định kỳ
 giúp phục hồi event bị bỏ lỡ. Presence không có bảng riêng trong schema.
 
-Gợi ý trả lời bằng AI hiện chưa dùng được ở chế độ thật.
+Gợi ý trả lời và chỉnh bản nháp bằng AI dùng `POST /api/ai/chat` trong chế độ thật.
+Server kiểm tra phiên đăng nhập và tư cách thành viên hội thoại, gọi endpoint Chat
+Completions được cấu hình bằng `ai.api_url`, `ai.api_key`, `ai.model`, rồi ghi trạng
+thái và số token vào `public.ai_requests`. Client chỉ chèn kết quả vào ô soạn khi
+người dùng chọn; tính năng không tự gửi tin nhắn.

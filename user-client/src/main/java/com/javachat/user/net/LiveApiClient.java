@@ -3,6 +3,7 @@ package com.javachat.user.net;
 import com.javachat.shared.json.Json;
 import com.javachat.shared.dto.ChatDtos.MessageHistoryResponse;
 import com.javachat.shared.dto.ProtocolMessage;
+import com.javachat.shared.dto.AiDtos;
 import com.google.gson.JsonElement;
 import com.javachat.user.mock.MockChatStore;
 import com.javachat.user.crypto.GroupMessageCrypto;
@@ -103,6 +104,16 @@ public final class LiveApiClient {
 
     public Map<String, Object> post(String path, Map<String, Object> body) throws IOException {
         return request("POST", path, body);
+    }
+
+    public AiDtos.ChatResponse aiChat(AiDtos.ChatRequest request) throws IOException {
+        Map<String, Object> result = post("/api/ai/chat", Map.of(
+                "conversationId", request.conversationId(), "prompt", request.prompt(),
+                "action", request.action().name()));
+        return new AiDtos.ChatResponse(((Number) result.get("requestId")).longValue(),
+                (String) result.get("response"), (String) result.get("model"),
+                ((Number) result.get("inputTokens")).intValue(),
+                ((Number) result.get("outputTokens")).intValue());
     }
 
     public long login(String login, String password) throws IOException {
@@ -286,7 +297,7 @@ public final class LiveApiClient {
 
     private Map<String, Object> request(String method, String path, Object body) throws IOException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(base.resolve(path))
-                .timeout(Duration.ofSeconds(20))
+                .timeout(Duration.ofSeconds("/api/ai/chat".equals(path) ? 45 : 20))
                 .header("Accept", "application/json")
                 .header("User-Agent", "E-Chat User Desktop");
         if (token != null) builder.header("Authorization", "Bearer " + token);

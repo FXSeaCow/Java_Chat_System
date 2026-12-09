@@ -71,6 +71,8 @@ public final class MainFrame extends JFrame {
     private final OnlineFriendsPanel onlineFriends = new OnlineFriendsPanel();
     private final CardLayout pages = new CardLayout();
     private final JPanel pageContainer = new JPanel(pages);
+    private final CardLayout friendPages = new CardLayout();
+    private final JPanel friendPage = new JPanel(friendPages);
     private final JPanel detail = new JPanel(new BorderLayout());
     private final ChatPanel chat = new ChatPanel();
     private final PeopleSearchPanel peopleSearch = new PeopleSearchPanel();
@@ -150,7 +152,9 @@ public final class MainFrame extends JFrame {
         detailCard.add(detail, BorderLayout.CENTER);
         chatPage.add(detailCard, BorderLayout.CENTER);
         pageContainer.add(chatPage, "chats");
-        pageContainer.add(wrapPage(friends), "friends");
+        friendPage.add(friends, "list");
+        friendPage.add(peopleSearch, "people");
+        pageContainer.add(wrapPage(friendPage), "friends");
         pageContainer.add(wrapPage(onlineFriends), "online");
         pageContainer.add(wrapPage(friendRequests), "requests");
         pageContainer.add(wrapPage(profile), "account");
@@ -210,8 +214,11 @@ public final class MainFrame extends JFrame {
         showWelcome();
         conversations.setSelectionListener(this::selectConversation);
         conversations.setFindPeopleListener(this::showPeopleSearch);
+        friends.setFindPeopleListener(this::showPeopleSearch);
+        peopleSearch.setBackListener(this::showFriends);
         conversations.setCreateGroupListener(() -> showDetail(groupCreate));
         peopleSearch.setGroupListener(user -> {
+            showChats();
             showDetail(groupCreate);
             groupCreate.preselectMember(user.id());
         });
@@ -619,6 +626,10 @@ public final class MainFrame extends JFrame {
         friendRequests.setRespondRequestListener(listener);
     }
 
+    public void setRefreshFriendRequestsListener(Runnable listener) {
+        friendRequests.setRefreshListener(listener);
+    }
+
     public void setFriendRequestResponseError(long friendshipId) {
         friendRequests.setResponseError(friendshipId);
     }
@@ -628,8 +639,21 @@ public final class MainFrame extends JFrame {
         onlineFriends.setOpenConversationListener(listener);
     }
 
+    public void setRemoveFriendListener(Consumer<User> listener) {
+        friends.setRemoveFriendListener(listener);
+    }
+
+    public void setBlockFriendListener(Consumer<User> listener) {
+        friends.setBlockFriendListener(listener);
+    }
+
+    public void setUnblockUserListener(Consumer<User> listener) {
+        friends.setUnblockUserListener(listener);
+    }
+
     public void showFriends() {
         pages.show(pageContainer, "friends");
+        friendPages.show(friendPage, "list");
         setActiveRail(friendsButton);
     }
 
@@ -701,9 +725,23 @@ public final class MainFrame extends JFrame {
         }
     }
 
-    /** Open an existing direct conversation chosen from the friends screen. */
+    /** Switch to the chat page and select a direct conversation. */
     public void openConversation(ConversationSummary conversation) {
-        if (conversation != null) conversations.selectConversation(conversation.conversation().id());
+        if (conversation == null) return;
+        showChats();
+        if (!conversations.selectConversation(conversation.conversation().id()))
+            selectConversation(conversation);
+    }
+
+    public void showOpeningConversation(User user) {
+        showChats();
+        conversations.clearSelection();
+        String name = user.displayName() == null || user.displayName().isBlank()
+                ? user.username() : user.displayName();
+        detail.removeAll();
+        detail.add(emptyDetail("Đang mở hội thoại", "Với " + name + "…"), BorderLayout.CENTER);
+        detail.revalidate();
+        detail.repaint();
     }
 
     public void setOpenConversationListener(Consumer<ConversationSummary> listener) {
@@ -718,6 +756,10 @@ public final class MainFrame extends JFrame {
     /** Called after MESSAGE_HISTORY_RESPONSE for the selected conversation. */
     public void setMessages(long conversationId, List<ChatMessage> messages) {
         if (chat.conversationId() == conversationId) chat.setMessages(messages);
+    }
+
+    public void setConversationBlocked(long conversationId, boolean blocked) {
+        chat.setConversationBlocked(conversationId, blocked);
     }
 
     public long activeConversationId() {
@@ -781,8 +823,10 @@ public final class MainFrame extends JFrame {
     }
     public void setFriendIds(Set<Long> ids) { peopleSearch.setFriendIds(ids); }
     public void setPendingFriendIds(Set<Long> ids) { peopleSearch.setPendingIds(ids); }
+    public void setIncomingFriendIds(Set<Long> ids) { peopleSearch.setIncomingIds(ids); }
     public void setPeopleSearchListener(Consumer<String> listener) { peopleSearch.setSearchListener(listener); }
     public void setAddFriendListener(Consumer<SendRequest> listener) { peopleSearch.setAddFriendListener(listener); }
+    public void setPeopleBlockUserListener(Consumer<User> listener) { peopleSearch.setBlockUserListener(listener); }
     public void markFriendRequestSent(long userId) { peopleSearch.markRequestSent(userId); }
     public void setGroupCandidates(List<User> users) {
         groupCreate.setAvailableMembers(users);
@@ -803,7 +847,9 @@ public final class MainFrame extends JFrame {
     public void setAddGroupMemberListener(Consumer<com.javachat.shared.dto.GroupDtos.MemberAddRequest> listener) { groupManagement.setAddListener(listener); }
 
     private void showPeopleSearch() {
-        showDetail(peopleSearch);
+        pages.show(pageContainer, "friends");
+        friendPages.show(friendPage, "people");
+        setActiveRail(friendsButton);
         peopleSearch.focusSearch();
     }
 

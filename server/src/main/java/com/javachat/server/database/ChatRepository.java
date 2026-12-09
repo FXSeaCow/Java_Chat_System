@@ -376,6 +376,7 @@ public final class ChatRepository {
                         return new SentMessage(message, Map.of(), Set.of());
                     }
                 }
+                requireDirectNotBlocked(connection, conversationId);
                 long activeVersion = group.isEmpty() ? 0 : ((Number) group.getFirst().get("key_version")).longValue();
                 if (!group.isEmpty() ? activeVersion == 0 || keyVersion == null || keyVersion != activeVersion
                         : keyVersion != null || nonce != null)
@@ -430,12 +431,99 @@ public final class ChatRepository {
     public void requestFriend(long addresseeId) throws SQLException {
         if (addresseeId == currentUserId) throw new IllegalArgumentException("Cannot add yourself");
         try (Connection connection = config.openConnection()) {
-            if (rows(connection, "SELECT id FROM public.users WHERE id = ? AND role = 'USER' AND status = 'ACTIVE'",
-                    addresseeId).isEmpty()) throw new IllegalArgumentException("User is unavailable");
+            requireAvailableUser(connection, addresseeId);
+            var existing = rows(connection, """
+                    SELECT status FROM public.friendships
+                    WHERE user_a_id = ? AND user_b_id = ?
+                    """, Math.min(currentUserId, addresseeId), Math.max(currentUserId, addresseeId));
+            if (!existing.isEmpty()) {
+                String status = String.valueOf(existing.getFirst().get("status"));
+                throw new IllegalArgumentException("ACCEPTED".equals(status)
+                        ? "Hai tài khoản đã là bạn bè." : "Đã có lời mời kết bạn đang chờ.");
+            }
             execute(connection, """
                     INSERT INTO public.friendships (requester_id, addressee_id)
                     VALUES (?, ?)
                     """, currentUserId, addresseeId);
+        }
+    }
+
+    public void removeFriend(long otherUserId) throws SQLException {
+        if (otherUserId <= 0 || otherUserId == currentUserId)
+            throw new IllegalArgumentException("Friend unavailable");
+        try (Connection connection = config.openConnection()) {
+            int removed = execute(connection, """
+                    DELETE FROM public.friendships
+                    WHERE status = 'ACCEPTED' AND
+                        ((requester_id = ? AND addressee_id = ?)
+                         OR (requester_id = ? AND addressee_id = ?))
+                    """, currentUserId, otherUserId, otherUserId, currentUserId);
+            if (removed != 1) throw new IllegalArgumentException("Friend unavailable");
+        }
+    }
+
+    public void blockUser(long otherUserId) throws SQLException {
+        if (otherUserId <= 0 || otherUserId == currentUserId)
+            throw new IllegalArgumentException("User unavailable");
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                lockDirectPair(connection, otherUserId);
+                if (rows(connection, """
+                        SELECT id FROM public.users
+                        WHERE id = ? AND role = 'USER' AND status = 'ACTIVE'
+                        """, otherUserId).isEmpty())
+                    throw new IllegalArgumentException("User unavailable");
+                var existing = rows(connection, """
+                        SELECT id, status, requester_id FROM public.friendships
+                        WHERE user_a_id = ? AND user_b_id = ? FOR UPDATE
+                        """, Math.min(currentUserId, otherUserId),
+                        Math.max(currentUserId, otherUserId));
+                if (existing.isEmpty()) {
+                    execute(connection, """
+                            INSERT INTO public.friendships
+                                (requester_id, addressee_id, status, responded_at)
+                            VALUES (?, ?, 'BLOCKED', CURRENT_TIMESTAMP(3))
+                            """, currentUserId, otherUserId);
+                } else {
+                    var relation = existing.getFirst();
+                    if ("BLOCKED".equals(relation.get("status"))) {
+                        if (((Number) relation.get("requester_id")).longValue() != currentUserId)
+                            throw new IllegalArgumentException("User unavailable");
+                    } else {
+                        execute(connection, """
+                                UPDATE public.friendships
+                                SET requester_id = ?, addressee_id = ?, status = 'BLOCKED',
+                                    responded_at = CURRENT_TIMESTAMP(3)
+                                WHERE id = ?
+                                """, currentUserId, otherUserId, relation.get("id"));
+                    }
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    public void unblockUser(long otherUserId) throws SQLException {
+        if (otherUserId <= 0 || otherUserId == currentUserId)
+            throw new IllegalArgumentException("Blocked user unavailable");
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                lockDirectPair(connection, otherUserId);
+                int removed = execute(connection, """
+                        DELETE FROM public.friendships
+                        WHERE requester_id = ? AND addressee_id = ? AND status = 'BLOCKED'
+                        """, currentUserId, otherUserId);
+                if (removed != 1) throw new IllegalArgumentException("Blocked user unavailable");
+                connection.commit();
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
         }
     }
 
@@ -483,8 +571,8 @@ public final class ChatRepository {
     }
 
     private long ensureDirect(Connection connection, long otherUserId) throws SQLException {
-        rows(connection, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-                "direct:" + Math.min(currentUserId, otherUserId) + ":" + Math.max(currentUserId, otherUserId));
+        lockDirectPair(connection, otherUserId);
+        requireAvailableUser(connection, otherUserId);
         var existing = rows(connection, """
                 SELECT c.id FROM public.conversations c
                 JOIN public.conversation_members a ON a.conversation_id = c.id
@@ -502,6 +590,29 @@ public final class ChatRepository {
                 VALUES (?, ?), (?, ?)
                 """, id, currentUserId, id, otherUserId);
         return id;
+    }
+
+    private void lockDirectPair(Connection connection, long otherUserId) throws SQLException {
+        rows(connection, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                "direct:" + Math.min(currentUserId, otherUserId) + ":" + Math.max(currentUserId, otherUserId));
+    }
+
+    private void requireDirectNotBlocked(Connection connection, long conversationId) throws SQLException {
+        var peers = rows(connection, """
+                SELECT cm.user_id FROM public.conversations c
+                JOIN public.conversation_members cm ON cm.conversation_id = c.id
+                WHERE c.id = ? AND c.type = 'DIRECT' AND cm.user_id <> ?
+                  AND cm.left_at IS NULL LIMIT 1
+                """, conversationId, currentUserId);
+        if (peers.isEmpty()) return;
+        long otherUserId = ((Number) peers.getFirst().get("user_id")).longValue();
+        lockDirectPair(connection, otherUserId);
+        if (!rows(connection, """
+                SELECT id FROM public.friendships
+                WHERE user_a_id = ? AND user_b_id = ? AND status = 'BLOCKED'
+                """, Math.min(currentUserId, otherUserId),
+                Math.max(currentUserId, otherUserId)).isEmpty())
+            throw new IllegalArgumentException("Conversation blocked");
     }
 
     private void requireAvailableUser(Connection connection, long userId) throws SQLException {

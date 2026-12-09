@@ -228,15 +228,28 @@ public final class ConversationListPanel extends JPanel {
         selectionListener = listener == null ? ignored -> { } : listener;
     }
 
-    public void selectConversation(long conversationId) {
+    public boolean selectConversation(long conversationId) {
+        boolean visible = false;
+        for (int i = 0; i < model.size(); i++) {
+            if (model.get(i).conversation().id() == conversationId) {
+                visible = true;
+                break;
+            }
+        }
+        if (!visible && all.stream().anyMatch(item -> item.conversation().id() == conversationId)) {
+            unreadOnly = false;
+            if (search.getText().isEmpty()) refresh();
+            else search.setText("");
+        }
         for (int i = 0; i < model.size(); i++) {
             if (model.get(i).conversation().id() == conversationId) {
                 if (list.getSelectedIndex() == i) selectionListener.accept(model.get(i));
                 else list.setSelectedIndex(i);
                 list.ensureIndexIsVisible(i);
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     public void setFindPeopleListener(Runnable listener) {

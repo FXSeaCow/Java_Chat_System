@@ -23,6 +23,31 @@ Chỉ chạy `database/seed.sql` trên cơ sở dữ liệu mới, trống để
 Để dùng OTP đăng ký hoặc đặt lại mật khẩu, điền thêm `email.smtp.username` và
 `email.smtp.app_password` trong cùng file cấu hình.
 
+## Trợ lý AI cho tin nhắn
+
+Điền ba giá trị sau trong `config.properties` trên máy chạy server:
+
+```properties
+ai.api_url=https://api.openai.com/v1/chat/completions
+ai.api_key=YOUR_API_KEY
+ai.model=YOUR_MODEL
+```
+
+Có thể dùng biến môi trường `JAVA_CHAT_AI_API_URL`, `JAVA_CHAT_AI_API_KEY` và
+`JAVA_CHAT_AI_MODEL` thay thế. URL phải là endpoint Chat Completions tương thích
+OpenAI. Khóa API chỉ nằm trên server; không đưa khóa vào user client. Khởi động
+lại server sau khi cấu hình.
+
+Trong cửa sổ chat, mở bảng AI, gõ nội dung trực tiếp vào ô trắng rồi bấm
+**Tạo gợi ý** hoặc **Chỉnh bản nháp**. Tạo gợi ý cũng có thể dùng tối đa 6 tin
+gần đây làm ngữ cảnh, kể cả khi ô trắng đang trống.
+Kết quả thay nội dung trong ô này và có thể sửa tiếp. Bấm **Chèn vào ô nhập**
+trước khi gửi. Nội dung dùng cho yêu cầu AI được gửi đến nhà cung cấp và
+ghi trong bảng `ai_requests`; kể cả khi đó là tin nhắn nhóm đã giải mã trên client.
+API `POST /api/ai/chat` cần Bearer token, nhận `conversationId`, `action`
+(`SUGGEST` hoặc `REWRITE`) và `prompt`, rồi trả `requestId`, `response`, `model`
+và số token. Server chỉ cho phép thành viên hiện tại của hội thoại gọi API này.
+
 Kiểm tra kết nối khi cần:
 
 ```powershell
@@ -59,6 +84,8 @@ copy config.properties.example config.properties
 
 Build một lần trước khi chạy ba ứng dụng:
 
+Đóng các cửa sổ E-Chat đang chạy trước khi build lại; Windows có thể khóa JAR `common` cũ.
+
 ```cmd
 mvn -q package -DskipTests
 ```
@@ -66,19 +93,19 @@ mvn -q package -DskipTests
 Mở ba terminal CMD trong VS Code. Chạy backend ở terminal thứ nhất:
 
 ```cmd
-java -cp "server\target\classes;server\target\dependency\*" com.javachat.server.ServerApp
+java -cp "server\target\classes;common\target\classes;server\target\dependency\*" com.javachat.server.ServerApp
 ```
 
 Sau khi backend khởi động, chạy user client ở terminal thứ hai:
 
 ```cmd
-java -cp "user-client\target\classes;common\target\classes;user-client\src\main\resources" com.javachat.user.UserClientApp
+java -cp "user-client\target\classes;common\target\classes;user-client\target\dependency\*;user-client\src\main\resources" com.javachat.user.UserClientApp
 ```
 
 Chạy admin client ở terminal thứ ba:
 
 ```cmd
-java -cp "admin-client\target\classes;common\target\classes" com.javachat.admin.AdminClientApp
+java -cp "admin-client\target\classes;common\target\classes;server\target\dependency\*" com.javachat.admin.AdminClientApp
 ```
 
 Giữ cả ba terminal mở trong lúc sử dụng. Nếu đã có `config.properties`, bỏ qua lệnh `copy` để không ghi đè cấu hình.
@@ -97,6 +124,10 @@ Trong cửa sổ còn lại, chạy ứng dụng chat:
 .\run-client.ps1
 ```
 
+Khi chạy client trực tiếp bằng `java -cp` hoặc cấu hình Run của VS Code, đặt
+`common/target/classes` trước `user-client/target/dependency/*`. JAR `common` đã sao chép
+trong `target/dependency` có thể là bản cũ và gây `NoSuchMethodError` khi mở hội thoại.
+
 Client kết nối đến `http://127.0.0.1:8080` theo mặc định. Nếu đổi `server.port`
 trong `config.properties`, đặt `JAVA_CHAT_API_URL` cho client trước khi chạy,
 ví dụ `$env:JAVA_CHAT_API_URL = 'http://127.0.0.1:8081'`.
@@ -105,7 +136,7 @@ ví dụ `$env:JAVA_CHAT_API_URL = 'http://127.0.0.1:8081'`.
 
 ```powershell
 mvn -pl admin-client -am package '-DskipTests'
-java -cp 'admin-client/target/classes;common/target/classes' com.javachat.admin.AdminClientApp
+java -cp 'admin-client/target/classes;common/target/classes;server/target/dependency/*' com.javachat.admin.AdminClientApp
 ```
 
 ## Build

@@ -4,11 +4,14 @@ import com.google.gson.JsonElement;
 import com.javachat.server.database.ChatRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.database.ModelRepository;
+import com.javachat.server.AiService;
 import com.javachat.shared.dto.AuthDtos;
 import com.javachat.shared.dto.ChatDtos;
 import com.javachat.shared.dto.FriendDtos;
 import com.javachat.shared.dto.GroupDtos;
 import com.javachat.shared.dto.AdminDtos;
+import com.javachat.shared.dto.AiDtos;
+import com.javachat.shared.dto.CommonDtos;
 import com.javachat.shared.json.ProtocolJson;
 import com.javachat.shared.model.ChatMessage;
 import com.javachat.shared.model.ChatMessageType;
@@ -34,12 +37,15 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
     private final ModelRepository models;
     private final TcpServer server;
     private final Supplier<Set<Long>> onlineUsers;
+    private final AiService aiService;
 
-    public ServerMessageRouter(DatabaseConfig config, TcpServer server, Supplier<Set<Long>> onlineUsers) {
+    public ServerMessageRouter(DatabaseConfig config, TcpServer server, Supplier<Set<Long>> onlineUsers,
+                               AiService aiService) {
         this.config = config;
         this.models = new ModelRepository(config);
         this.server = server;
         this.onlineUsers = onlineUsers;
+        this.aiService = aiService;
     }
 
     @Override
@@ -47,7 +53,7 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
         return switch (type) {
             case PROFILE_GET_REQUEST, PROFILE_UPDATE_REQUEST -> auth(type, payload, userId);
             case FRIEND_LIST_REQUEST, FRIEND_REQUEST_SEND_REQUEST, FRIEND_REQUEST_RESPOND_REQUEST,
-                 FRIEND_REMOVE_REQUEST, FRIEND_BLOCK_REQUEST -> friend(type, payload, userId);
+                 FRIEND_REMOVE_REQUEST, FRIEND_BLOCK_REQUEST, FRIEND_UNBLOCK_REQUEST -> friend(type, payload, userId);
             case CONVERSATION_LIST_REQUEST, CONVERSATION_GET_REQUEST, DIRECT_CONVERSATION_CREATE_REQUEST,
                  MESSAGE_HISTORY_REQUEST, MESSAGE_SEND_REQUEST, MESSAGE_EDIT_REQUEST,
                  MESSAGE_DELETE_REQUEST, MESSAGE_READ_REQUEST, TYPING_STARTED_EVENT,
@@ -84,6 +90,7 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
         ChatRepository chat = new ChatRepository(config, userId);
         if (type == MessageType.FRIEND_LIST_REQUEST) {
             List<User> friends = new ArrayList<>();
+            List<User> blockedUsers = new ArrayList<>();
             List<Friendship> incoming = new ArrayList<>();
             List<Friendship> outgoing = new ArrayList<>();
             for (Friendship item : models.friendshipsFor(userId)) {
@@ -92,11 +99,14 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
                     models.user(other).ifPresent(friends::add);
                 } else if (item.status() == FriendshipStatus.PENDING) {
                     (item.addresseeId() == userId ? incoming : outgoing).add(item);
+                } else if (item.status() == FriendshipStatus.BLOCKED
+                        && item.requesterId() == userId) {
+                    models.user(item.addresseeId()).ifPresent(blockedUsers::add);
                 }
             }
             return result(MessageType.FRIEND_LIST_RESPONSE,
                     new FriendDtos.FriendListResponse(friends, incoming, outgoing,
-                            chat.onlineFriendIds(onlineUsers.get())));
+                            chat.onlineFriendIds(onlineUsers.get()), blockedUsers));
         }
         if (type == MessageType.FRIEND_REQUEST_SEND_REQUEST) {
             long addresseeId = ProtocolJson.payload(payload, FriendDtos.SendRequest.class).addresseeId();
@@ -126,6 +136,25 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
                                     ? Map.of("friendshipId", before.id(), "status", "REJECTED", "actor", actor)
                                     : new FriendDtos.FriendshipEvent(after, actor),
                             Set.of(before.requesterId())));
+        }
+        if (type == MessageType.FRIEND_REMOVE_REQUEST) {
+            long otherUserId = ProtocolJson.payload(payload, FriendDtos.UserRelationRequest.class).userId();
+            chat.removeFriend(otherUserId);
+            return new TcpServer.Result(MessageType.FRIEND_REMOVE_RESPONSE, Map.of("ok", true),
+                    () -> server.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId, "status", "REMOVED"),
+                            Set.of(userId, otherUserId)));
+        }
+        if (type == MessageType.FRIEND_BLOCK_REQUEST || type == MessageType.FRIEND_UNBLOCK_REQUEST) {
+            long otherUserId = ProtocolJson.payload(payload, FriendDtos.UserRelationRequest.class).userId();
+            boolean block = type == MessageType.FRIEND_BLOCK_REQUEST;
+            if (block) chat.blockUser(otherUserId);
+            else chat.unblockUser(otherUserId);
+            return new TcpServer.Result(block ? MessageType.FRIEND_BLOCK_RESPONSE
+                    : MessageType.FRIEND_UNBLOCK_RESPONSE, Map.of("ok", true),
+                    () -> server.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId, "status", block ? "BLOCKED" : "UNBLOCKED"),
+                            Set.of(userId, otherUserId)));
         }
         throw new UnsupportedOperationException(type.name());
     }
@@ -253,9 +282,14 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
         throw new UnsupportedOperationException(type.name());
     }
 
-    private TcpServer.Result ai(JsonElement payload, long userId) {
-        ProtocolJson.payload(payload, com.javachat.shared.dto.AiDtos.ChatRequest.class);
-        throw new UnsupportedOperationException("AI handler is not configured");
+    private TcpServer.Result ai(JsonElement payload, long userId) throws SQLException {
+        AiDtos.ChatRequest request = ProtocolJson.payload(payload, AiDtos.ChatRequest.class);
+        try {
+            return result(MessageType.AI_CHAT_RESPONSE, aiService.generate(userId, request));
+        } catch (AiService.AiUnavailable error) {
+            return result(MessageType.ERROR_RESPONSE,
+                    new CommonDtos.ErrorPayload("AI_UNAVAILABLE", error.getMessage(), null));
+        }
     }
 
     private GroupDtos.GroupResponse groupResponse(long id) throws SQLException {

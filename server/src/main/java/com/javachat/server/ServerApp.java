@@ -6,6 +6,7 @@ import com.javachat.server.database.AdminRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.net.TcpServer;
 import com.javachat.server.net.ServerMessageRouter;
+import com.javachat.shared.dto.AiDtos;
 import com.javachat.shared.json.Json;
 import com.javachat.shared.protocol.MessageType;
 import com.sun.net.httpserver.HttpExchange;
@@ -53,7 +54,8 @@ public final class ServerApp {
         var mail = new SmtpMailSender(settings);
         var registrationOtp = new RegistrationOtp(mail);
         var resetOtp = new RegistrationOtp(mail);
-        server.createContext("/api/", exchange -> handle(exchange, databaseConfig, accounts, registrationOtp, resetOtp));
+        var ai = new AiService(databaseConfig, settings);
+        server.createContext("/api/", exchange -> handle(exchange, databaseConfig, accounts, registrationOtp, resetOtp, ai));
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         int tcpPort = Integer.parseInt(System.getenv().getOrDefault(
                 "JAVA_CHAT_TCP_PORT", settings.getProperty("server.tcp.port", "9090")).trim());
@@ -85,7 +87,7 @@ public final class ServerApp {
             }
         });
         TCP_SERVER = tcpServer;
-        tcpServer.setRequestHandler(new ServerMessageRouter(databaseConfig, tcpServer, PRESENCE::onlineUserIds));
+        tcpServer.setRequestHandler(new ServerMessageRouter(databaseConfig, tcpServer, PRESENCE::onlineUserIds, ai));
         PRESENCE.setListener((userId, status) -> {
             try {
                 Set<Long> friends = Set.copyOf(new ChatRepository(databaseConfig, userId)
@@ -114,7 +116,7 @@ public final class ServerApp {
 
     private static void handle(HttpExchange exchange, DatabaseConfig databaseConfig,
                                AccountRepository accounts, RegistrationOtp registrationOtp,
-                               RegistrationOtp resetOtp) throws IOException {
+                               RegistrationOtp resetOtp, AiService ai) throws IOException {
         try {
             String path = exchange.getRequestURI().getPath();
             String method = exchange.getRequestMethod();
@@ -300,6 +302,19 @@ public final class ServerApp {
             }
             ChatRepository repository = new ChatRepository(databaseConfig, userId);
             switch (path) {
+                case "/api/ai/chat" -> {
+                    AiDtos.Action action;
+                    try {
+                        action = AiDtos.Action.valueOf(string(body, "action"));
+                    } catch (IllegalArgumentException error) {
+                        throw new IllegalArgumentException("Invalid AI action");
+                    }
+                    AiDtos.ChatResponse result = ai.generate(userId, new AiDtos.ChatRequest(
+                            number(body, "conversationId"), string(body, "prompt"), action));
+                    respond(exchange, 200, Map.of("requestId", result.requestId(),
+                            "response", result.response(), "model", result.model(),
+                            "inputTokens", result.inputTokens(), "outputTokens", result.outputTokens()));
+                }
                 case "/api/encryption/identity" -> {
                     repository.registerEncryptionIdentity(string(body, "publicKey"));
                     respond(exchange, 200, Map.of("ok", true));
@@ -364,6 +379,27 @@ public final class ServerApp {
                             Map.of("requesterId", userId), Set.of(addresseeId));
                     respond(exchange, 200, Map.of("ok", true));
                 }
+                case "/api/friends/remove" -> {
+                    long otherUserId = number(body, "userId");
+                    repository.removeFriend(otherUserId);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId, "status", "REMOVED"), Set.of(userId, otherUserId));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/friends/block" -> {
+                    long otherUserId = number(body, "userId");
+                    repository.blockUser(otherUserId);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId, "status", "BLOCKED"), Set.of(userId, otherUserId));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
+                case "/api/friends/unblock" -> {
+                    long otherUserId = number(body, "userId");
+                    repository.unblockUser(otherUserId);
+                    if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
+                            Map.of("userId", userId, "status", "UNBLOCKED"), Set.of(userId, otherUserId));
+                    respond(exchange, 200, Map.of("ok", true));
+                }
                 case "/api/friend-requests/respond" -> {
                     long friendshipId = number(body, "friendshipId");
                     boolean accepted = Boolean.TRUE.equals(body.get("accept"));
@@ -415,6 +451,8 @@ public final class ServerApp {
                 }
                 default -> respond(exchange, 404, Map.of("error", "Unknown API endpoint"));
             }
+        } catch (AiService.AiUnavailable error) {
+            respond(exchange, 503, Map.of("error", error.getMessage()));
         } catch (RegistrationOtp.Rejected error) {
             respond(exchange, error.status, Map.of("error", error.getMessage()));
         } catch (AccountRepository.AuthenticationException error) {
@@ -423,9 +461,11 @@ public final class ServerApp {
             respond(exchange, 400, Map.of("error", error.getMessage()));
         } catch (SQLException error) {
             System.err.println("Database error SQLSTATE " + error.getSQLState());
-            respond(exchange, "23505".equals(error.getSQLState()) ? 409 : 500,
-                    Map.of("error", "23505".equals(error.getSQLState())
-                            ? "Email hoặc tên đăng nhập đã được sử dụng." : "Database operation failed"));
+            boolean duplicate = "23505".equals(error.getSQLState());
+            String message = duplicate && "/api/friend-requests".equals(exchange.getRequestURI().getPath())
+                    ? "Đã là bạn bè hoặc có lời mời kết bạn đang chờ."
+                    : duplicate ? "Email hoặc tên đăng nhập đã được sử dụng." : "Database operation failed";
+            respond(exchange, duplicate ? 409 : 500, Map.of("error", message));
         } catch (RuntimeException error) {
             System.err.println("API error: " + error.getClass().getSimpleName());
             respond(exchange, 500, Map.of("error", "Server operation failed"));

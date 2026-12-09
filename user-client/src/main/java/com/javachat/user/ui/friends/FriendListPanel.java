@@ -1,6 +1,7 @@
 package com.javachat.user.ui.friends;
 
 import com.javachat.user.ui.ActionButton;
+import com.javachat.user.ui.EChatDialog;
 
 import com.javachat.user.ui.chat.ChatTheme;
 
@@ -46,6 +47,7 @@ public final class FriendListPanel extends JPanel {
     private static final Color CANVAS = ChatTheme.CREAM;
 
     private final List<User> friends = new ArrayList<>();
+    private final List<User> blockedUsers = new ArrayList<>();
     private final DefaultListModel<User> model = new DefaultListModel<>();
     private final JList<User> list = new JList<>(model);
     private final JScrollPane scroll = new JScrollPane(list);
@@ -64,11 +66,24 @@ public final class FriendListPanel extends JPanel {
         }
     };
     private final JLabel count = new JLabel();
+    private final JButton findPeopleButton = new ActionButton("Kết bạn", ActionButton.Style.PRIMARY);
+    private final JButton blockedToggle = new ActionButton("Đã chặn", ActionButton.Style.SECONDARY);
     private final JLabel empty = new JLabel("Chưa có bạn bè", SwingConstants.CENTER);
     private final JPanel results = new JPanel(new BorderLayout());
     private final JButton message = new ActionButton("Nhắn tin", ActionButton.Style.PRIMARY);
+    private final JButton remove = new ActionButton("Hủy kết bạn", ActionButton.Style.DANGER);
+    private final JButton block = new ActionButton("Chặn", ActionButton.Style.DANGER);
+    private final JButton unblock = new ActionButton("Bỏ chặn", ActionButton.Style.SECONDARY);
     private Consumer<User> openConversation = ignored -> { };
+    private Consumer<User> removeFriend = ignored -> { };
+    private Consumer<User> blockFriend = ignored -> { };
+    private Consumer<User> unblockUser = ignored -> { };
+    private Runnable findPeople = () -> { };
     private boolean canOpenConversation;
+    private boolean canRemoveFriend;
+    private boolean canBlockFriend;
+    private boolean canUnblockUser;
+    private boolean blockedMode;
 
     public FriendListPanel() {
         super(new BorderLayout(0, 20));
@@ -86,8 +101,22 @@ public final class FriendListPanel extends JPanel {
         header.add(Box.createVerticalStrut(5));
         count.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         count.setForeground(MUTED);
-        count.setAlignmentX(LEFT_ALIGNMENT);
-        header.add(count);
+        JPanel listTools = new JPanel(new BorderLayout());
+        listTools.setOpaque(false);
+        listTools.setAlignmentX(LEFT_ALIGNMENT);
+        listTools.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        listTools.add(count, BorderLayout.WEST);
+        JPanel headerActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        headerActions.setOpaque(false);
+        findPeopleButton.addActionListener(event -> findPeople.run());
+        headerActions.add(findPeopleButton);
+        blockedToggle.addActionListener(event -> {
+            blockedMode = !blockedMode;
+            refresh();
+        });
+        headerActions.add(blockedToggle);
+        listTools.add(headerActions, BorderLayout.EAST);
+        header.add(listTools);
         header.add(Box.createVerticalStrut(20));
         search.setPreferredSize(new Dimension(400, 42));
         search.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
@@ -126,7 +155,18 @@ public final class FriendListPanel extends JPanel {
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
         actions.setOpaque(false);
         message.setEnabled(false);
+        remove.setEnabled(false);
+        block.setEnabled(false);
+        unblock.setEnabled(false);
         message.addActionListener(event -> openSelectedFriend());
+        remove.addActionListener(event -> removeSelectedFriend());
+        block.addActionListener(event -> blockSelectedFriend());
+        unblock.addActionListener(event -> unblockSelectedUser());
+        actions.add(remove);
+        actions.add(Box.createHorizontalStrut(10));
+        actions.add(block);
+        actions.add(unblock);
+        actions.add(Box.createHorizontalStrut(10));
         actions.add(message);
         add(actions, BorderLayout.SOUTH);
 
@@ -142,7 +182,15 @@ public final class FriendListPanel extends JPanel {
 
     /** Update on the Swing event dispatch thread after FRIEND_LIST_RESPONSE. */
     public void setFriendList(FriendListResponse response) {
-        setFriends(response == null ? List.of() : response.friends());
+        friends.clear();
+        blockedUsers.clear();
+        if (response != null) {
+            friends.addAll(response.friends().stream().filter(java.util.Objects::nonNull).toList());
+            blockedUsers.addAll(response.blockedUsers().stream().filter(java.util.Objects::nonNull).toList());
+        }
+        friends.sort(Comparator.comparing(user -> normalized(name(user))));
+        blockedUsers.sort(Comparator.comparing(user -> normalized(name(user))));
+        refresh();
     }
 
     public void setFriends(List<User> users) {
@@ -158,28 +206,87 @@ public final class FriendListPanel extends JPanel {
         updateMessageButton();
     }
 
+    public void setFindPeopleListener(Runnable listener) {
+        findPeople = listener == null ? () -> { } : listener;
+    }
+
+    public void setRemoveFriendListener(Consumer<User> listener) {
+        removeFriend = listener == null ? ignored -> { } : listener;
+        canRemoveFriend = listener != null;
+        updateMessageButton();
+    }
+
+    public void setBlockFriendListener(Consumer<User> listener) {
+        blockFriend = listener == null ? ignored -> { } : listener;
+        canBlockFriend = listener != null;
+        updateMessageButton();
+    }
+
+    public void setUnblockUserListener(Consumer<User> listener) {
+        unblockUser = listener == null ? ignored -> { } : listener;
+        canUnblockUser = listener != null;
+        updateMessageButton();
+    }
+
     private void openSelectedFriend() {
         User selected = list.getSelectedValue();
         if (selected != null) openConversation.accept(selected);
     }
 
+    private void removeSelectedFriend() {
+        User selected = list.getSelectedValue();
+        if (selected == null || !canRemoveFriend) return;
+        if (EChatDialog.confirm(this, "Xác nhận hủy kết bạn",
+                "Hủy kết bạn với " + name(selected) + "? Lịch sử chat vẫn được giữ lại.",
+                "Hủy kết bạn", true))
+            removeFriend.accept(selected);
+    }
+
+    private void blockSelectedFriend() {
+        User selected = list.getSelectedValue();
+        if (selected == null || blockedMode || !canBlockFriend) return;
+        if (EChatDialog.confirm(this, "Xác nhận chặn",
+                "Chặn " + name(selected) + " và hủy kết bạn? Hai người sẽ không thể nhắn tin 1-1."
+                        + " Lịch sử chat vẫn được giữ lại.",
+                "Chặn", true))
+            blockFriend.accept(selected);
+    }
+
+    private void unblockSelectedUser() {
+        User selected = list.getSelectedValue();
+        if (selected == null || !blockedMode || !canUnblockUser) return;
+        if (EChatDialog.confirm(this, "Xác nhận bỏ chặn",
+                "Bỏ chặn " + name(selected) + "? Hai người có thể liên hệ và kết bạn lại.",
+                "Bỏ chặn", false))
+            unblockUser.accept(selected);
+    }
+
     private void refresh() {
         long selectedId = list.getSelectedValue() == null ? -1 : list.getSelectedValue().id();
         String query = normalized(search.getText().strip());
+        List<User> source = blockedMode ? blockedUsers : friends;
         model.clear();
-        for (User friend : friends) {
-            if (normalized(name(friend)).contains(query) || normalized(friend.username()).contains(query)) {
-                model.addElement(friend);
+        for (User user : source) {
+            if (normalized(name(user)).contains(query) || normalized(user.username()).contains(query)) {
+                model.addElement(user);
             }
         }
         for (int i = 0; i < model.size(); i++) {
             if (model.get(i).id() == selectedId) list.setSelectedIndex(i);
         }
-        count.setText(friends.size() + " người bạn");
+        count.setText(blockedMode ? blockedUsers.size() + " tài khoản đã chặn"
+                : friends.size() + " người bạn");
+        blockedToggle.setText(blockedMode ? "Quay lại bạn bè" : "Đã chặn (" + blockedUsers.size() + ")");
+        remove.setVisible(!blockedMode);
+        block.setVisible(!blockedMode);
+        message.setVisible(!blockedMode);
+        unblock.setVisible(blockedMode);
         updateMessageButton();
         results.removeAll();
         if (model.isEmpty()) {
-            empty.setText(friends.isEmpty() ? "Chưa có bạn bè" : "Không tìm thấy bạn bè");
+            empty.setText(source.isEmpty()
+                    ? blockedMode ? "Chưa chặn tài khoản nào" : "Chưa có bạn bè"
+                    : blockedMode ? "Không tìm thấy tài khoản đã chặn" : "Không tìm thấy bạn bè");
             results.add(empty, BorderLayout.CENTER);
         } else {
             results.add(scroll, BorderLayout.CENTER);
@@ -189,7 +296,11 @@ public final class FriendListPanel extends JPanel {
     }
 
     private void updateMessageButton() {
-        message.setEnabled(canOpenConversation && list.getSelectedValue() != null);
+        boolean selected = list.getSelectedValue() != null;
+        message.setEnabled(!blockedMode && canOpenConversation && selected);
+        remove.setEnabled(!blockedMode && canRemoveFriend && selected);
+        block.setEnabled(!blockedMode && canBlockFriend && selected);
+        unblock.setEnabled(blockedMode && canUnblockUser && selected);
     }
 
     private static String name(User user) {
