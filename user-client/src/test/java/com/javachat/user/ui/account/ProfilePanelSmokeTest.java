@@ -36,14 +36,15 @@ public final class ProfilePanelSmokeTest {
         JTextField name = fields.get(0);
         JTextField avatar = fields.get(1);
         JTextField address = fields.get(2);
-        JTextField birth = fields.get(3);
+        DatePickerField birth = find(panel, DatePickerField.class).get(0);
         @SuppressWarnings("unchecked")
         JComboBox<Object> gender = find(panel, JComboBox.class).get(0);
         JButton save = button(panel, "Lưu thay đổi");
         JButton reset = button(panel, "Hoàn tác");
 
         check(name.getText().equals("Nguyễn Hoài An"), "loads display name");
-        check(birth.getText().equals("12/03/2004"), "formats birth date");
+        check(fields.size() == 3, "birth date is not a free-text field");
+        check(birth.getDate().equals(LocalDate.of(2004, 3, 12)), "loads birth date");
         check(gender.getSelectedItem().toString().equals("Nữ"), "loads gender");
         check(!save.isEnabled() && !reset.isEnabled(), "buttons disabled without changes");
 
@@ -53,15 +54,11 @@ public final class ProfilePanelSmokeTest {
         check(sent.isEmpty(), "blank name rejected");
 
         name.setText("Nguyễn An");
-        birth.setText("31/02/2004");
-        save.doClick();
-        check(sent.isEmpty(), "impossible date rejected");
-
-        birth.setText(LocalDate.now().plusDays(1).format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy")));
+        birth.setDate(LocalDate.now().plusDays(1));
         save.doClick();
         check(sent.isEmpty(), "future date rejected");
 
-        birth.setText("01/01/2004");
+        birth.setDate(LocalDate.of(2004, 1, 1));
         avatar.setText("ftp://example.com/a.png");
         save.doClick();
         check(sent.isEmpty(), "non-http avatar rejected");

@@ -175,7 +175,7 @@ public final class MainFrame extends JFrame {
         JLabel appName = new JLabel("E-Chat Desktop");
         appName.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 20));
         appName.setForeground(INK);
-        JLabel caption = new JLabel("Chat desktop • redesigned");
+        JLabel caption = new JLabel("Kết nối và trò chuyện");
         caption.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
         caption.setForeground(MUTED);
         brandText.add(appName);
@@ -273,10 +273,12 @@ public final class MainFrame extends JFrame {
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            if (getModel().isRollover() || getModel().isPressed()) {
-                g.setColor(close ? new Color(250, 222, 215) : new Color(225, 239, 233));
-                g.fillRoundRect(1, 1, getWidth() - 2, getHeight() - 2, 11, 11);
-            }
+            boolean hover = getModel().isRollover();
+            g.setColor(close && hover ? new Color(250, 229, 223)
+                    : hover ? new Color(225, 239, 233) : new Color(245, 248, 241));
+            g.fillRoundRect(1, 1, getWidth() - 2, getHeight() - 2, 11, 11);
+            g.setColor(close && hover ? new Color(232, 182, 173) : new Color(224, 232, 222));
+            g.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 11, 11);
             if (hasFocus()) {
                 g.setColor(ChatTheme.TEAL_DARK);
                 g.setStroke(new BasicStroke(1.5f));
@@ -455,13 +457,26 @@ public final class MainFrame extends JFrame {
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            boolean active = !brand && !NAVY.equals(getBackground());
             if (brand) {
                 g.setPaint(new java.awt.GradientPaint(5, 4, new Color(73, 201, 182),
                         46, 42, new Color(32, 149, 145)));
                 g.fillRoundRect(3, 2, getWidth() - 6, 42, 14, 14);
-            } else if (!NAVY.equals(getBackground()) || getModel().isRollover()) {
-                g.setColor(getModel().isRollover() ? new Color(66, 137, 131) : getBackground());
-                g.fillRoundRect(2, 1, getWidth() - 4, 44, 13, 13);
+            } else if (active || getModel().isRollover()) {
+                if (active) {
+                    g.setPaint(new java.awt.GradientPaint(2, 1, new Color(67, 156, 145),
+                            getWidth(), 45, new Color(39, 111, 111)));
+                } else {
+                    g.setColor(new Color(255, 255, 255, 28));
+                }
+                g.fillRoundRect(2, 1, getWidth() - 4, 44, 15, 15);
+                if (active) {
+                    g.setColor(new Color(197, 255, 238, 160));
+                    g.setStroke(new BasicStroke(1f));
+                    g.drawRoundRect(2, 1, getWidth() - 5, 43, 15, 15);
+                    g.setColor(new Color(218, 255, 242));
+                    g.fillRoundRect(3, 13, 3, 20, 3, 3);
+                }
             }
             g.setColor(Color.WHITE);
             if (brand) {
@@ -721,7 +736,7 @@ public final class MainFrame extends JFrame {
     private void setActiveRail(JButton selected) {
         for (JButton button : new JButton[] {chatsButton, friendsButton, onlineButton, requestsButton, settingsButton,
                 accountButton}) {
-            if (button != null) button.setBackground(button == selected ? new Color(44, 112, 111) : NAVY);
+            if (button != null) button.setBackground(button == selected ? new Color(48, 132, 125) : NAVY);
         }
     }
 
@@ -776,6 +791,18 @@ public final class MainFrame extends JFrame {
 
     public void setLoadOlderMessagesListener(LongConsumer listener) {
         chat.setLoadOlderListener(listener);
+    }
+
+    public void setMessageSearchListener(java.util.function.BiConsumer<Long, String> listener) {
+        chat.setSearchListener(listener);
+    }
+
+    public boolean isSearchingMessages(long conversationId) {
+        return chat.isSearching(conversationId);
+    }
+
+    public void setMessageSearchState(long conversationId, boolean loading, boolean failed) {
+        chat.setSearchState(conversationId, loading, failed);
     }
 
     public void setClearHistoryListener(LongConsumer listener) {
@@ -833,6 +860,7 @@ public final class MainFrame extends JFrame {
         groupManagement.setFriends(users);
     }
     public void setGroupUsers(List<User> users) { groupManagement.setUsers(users); }
+    public void setChatUsers(List<User> users) { chat.setChatUsers(users); }
     public void setGroups(List<GroupDetails> groups) { groupManagement.setGroups(groups); }
     public void setGroupMembers(List<ConversationMember> members) { groupManagement.setMembers(members); }
     public void setCreateGroupListener(Consumer<GroupCreateRequest> listener) { groupCreate.setCreateListener(listener); }

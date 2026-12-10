@@ -321,12 +321,23 @@ public final class UserClientApp {
                 if (error != null) {
                     failedHistory.add(conversationId);
                     frame.setHistoryLoadState(conversationId, true, false, true);
+                    if (frame.isSearchingMessages(conversationId))
+                        frame.setMessageSearchState(conversationId, false, true);
                     return;
                 }
                 current.get().addHistoryPage(conversationId, page.messages(), page.hasMore());
                 frame.setHistoryPage(conversationId, current.get().messages(conversationId),
                         current.get().hasOlderHistory(conversationId));
+                if (frame.isSearchingMessages(conversationId))
+                    loadSearchHistory(frame, api, current, loadingHistory, conversationId);
             }));
+        });
+        frame.setMessageSearchListener((conversationId, query) -> {
+            if (query.isBlank()) {
+                frame.setMessageSearchState(conversationId, false, false);
+            } else {
+                loadSearchHistory(frame, api, current, loadingHistory, conversationId);
+            }
         });
 
         frame.setRespondFriendRequestListener(request -> {
@@ -583,6 +594,39 @@ public final class UserClientApp {
         refresh(frame, initial);
     }
 
+    /** Keep loading older pages while a text search is open; matching runs on decrypted client messages. */
+    private static void loadSearchHistory(MainFrame frame, LiveApiClient api,
+                                          AtomicReference<MockChatStore> current,
+                                          Set<Long> loadingHistory, long conversationId) {
+        if (!frame.isSearchingMessages(conversationId)) return;
+        if (api == null || !current.get().hasOlderHistory(conversationId)) {
+            frame.setMessageSearchState(conversationId, false, false);
+            return;
+        }
+        frame.setMessageSearchState(conversationId, true, false);
+        if (!loadingHistory.add(conversationId)) return;
+        Long beforeId = current.get().oldestMessageId(conversationId);
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return api.messageHistory(conversationId, beforeId, 100);
+            } catch (java.io.IOException error) {
+                throw new CompletionException(error);
+            }
+        }).whenComplete((page, error) -> SwingUtilities.invokeLater(() -> {
+            loadingHistory.remove(conversationId);
+            if (!frame.isDisplayable()) return;
+            if (error != null) {
+                frame.setMessageSearchState(conversationId, false, true);
+                return;
+            }
+            current.get().addHistoryPage(conversationId, page.messages(), page.hasMore());
+            frame.setHistoryPage(conversationId, current.get().messages(conversationId),
+                    current.get().hasOlderHistory(conversationId));
+            if (frame.isSearchingMessages(conversationId))
+                loadSearchHistory(frame, api, current, loadingHistory, conversationId);
+        }));
+    }
+
     private static void refresh(MainFrame frame, MockChatStore store) {
         frame.setCurrentUser(store.currentUser());
         frame.setPeople(store.people());
@@ -594,6 +638,7 @@ public final class UserClientApp {
         frame.setFriendRequestUsers(store.requestUsers());
         frame.setGroupCandidates(store.friendList().friends());
         frame.setGroupUsers(store.allUsers());
+        frame.setChatUsers(store.allUsers());
         frame.setGroups(store.myGroups());
         frame.setConversations(store.conversationSummaries());
         long activeConversationId = frame.activeConversationId();

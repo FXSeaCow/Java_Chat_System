@@ -40,10 +40,12 @@ trong repo không tự áp dụng lên Supabase.
 
 ## Tìm và đi tới tin nhắn
 
-Nút tìm trong hội thoại tìm theo nội dung **các tin đã tải**. Nhấn vào bất kỳ
-phần nào của kết quả sẽ đóng khung tìm kiếm, cuộn tới đúng tin và đánh dấu tin
-đó. Muốn tìm trong phần lịch sử cũ hơn, người dùng tải thêm tin bằng nút
-**Tải tin nhắn cũ** trước khi tìm.
+Nút tìm trong hội thoại tìm theo chuỗi nội dung trong **toàn bộ lịch sử hội thoại**.
+Ứng dụng tải các trang tin cũ khi nhập chuỗi và cập nhật kết quả dần; trạng thái
+"đang tìm tiếp" biến mất khi đã duyệt hết lịch sử. Việc so khớp không phân biệt
+chữ hoa, chữ thường hoặc dấu tiếng Việt. Tin bị ẩn, đã thu hồi và tin hệ thống
+không xuất hiện trong kết quả. Nhấn vào bất kỳ phần nào của kết quả sẽ đóng
+khung tìm kiếm, cuộn tới đúng tin và đánh dấu tin đó.
 
 ## Kiểm tra
 

@@ -41,7 +41,6 @@ import java.net.URI;
 import java.net.URLConnection;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -71,7 +70,7 @@ public final class ProfilePanel extends JPanel {
     private final JTextField displayName = field();
     private final JTextField avatarUrl = field();
     private final JTextField address = field();
-    private final JTextField dateOfBirth = field();
+    private final DatePickerField dateOfBirth = new DatePickerField(DATE, this::onEdited);
     private final JComboBox<GenderChoice> gender = new JComboBox<>(GenderChoice.values());
     private final JLabel nameError = errorLabel();
     private final JLabel avatarError = errorLabel();
@@ -94,6 +93,7 @@ public final class ProfilePanel extends JPanel {
         super(new BorderLayout());
         setBackground(ChatTheme.MILK);
         setBorder(BorderFactory.createEmptyBorder(30, 40, 26, 40));
+        dateOfBirth.setBorder(fieldBorder(BORDER));
         add(header(), BorderLayout.NORTH);
 
         JPanel body = new JPanel(new BorderLayout(28, 0));
@@ -113,7 +113,7 @@ public final class ProfilePanel extends JPanel {
             @Override public void removeUpdate(DocumentEvent event) { onEdited(); }
             @Override public void changedUpdate(DocumentEvent event) { onEdited(); }
         };
-        for (JTextField field : new JTextField[] {displayName, avatarUrl, address, dateOfBirth}) {
+        for (JTextField field : new JTextField[] {displayName, avatarUrl, address}) {
             field.getDocument().addDocumentListener(changes);
             field.addActionListener(event -> submit());
         }
@@ -258,7 +258,7 @@ public final class ProfilePanel extends JPanel {
 
         JPanel pair = new JPanel(new GridLayout(1, 2, 20, 0));
         pair.setOpaque(false);
-        pair.add(column("Ngày sinh (dd/MM/yyyy)", dateOfBirth, dateError));
+        pair.add(column("Ngày sinh", dateOfBirth, dateError));
         gender.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         gender.setBackground(Color.WHITE);
         gender.setPreferredSize(new Dimension(160, displayName.getPreferredSize().height));
@@ -315,7 +315,7 @@ public final class ProfilePanel extends JPanel {
         displayName.setText(value == null ? "" : nullToEmpty(value.displayName()));
         avatarUrl.setText(value == null ? "" : nullToEmpty(value.avatarUrl()));
         address.setText(value == null ? "" : nullToEmpty(value.address()));
-        dateOfBirth.setText(value == null || value.dateOfBirth() == null ? "" : DATE.format(value.dateOfBirth()));
+        dateOfBirth.setDate(value == null ? null : value.dateOfBirth());
         gender.setSelectedItem(GenderChoice.of(value == null ? null : value.gender()));
         showIdentity(value);
         refreshAvatar();
@@ -352,8 +352,7 @@ public final class ProfilePanel extends JPanel {
         return !Objects.equals(displayName.getText().strip(), nullToEmpty(user.displayName()))
                 || !Objects.equals(avatarUrl.getText().strip(), nullToEmpty(user.avatarUrl()))
                 || !Objects.equals(address.getText().strip(), nullToEmpty(user.address()))
-                || !Objects.equals(dateOfBirth.getText().strip(),
-                        user.dateOfBirth() == null ? "" : DATE.format(user.dateOfBirth()))
+                || !Objects.equals(dateOfBirth.getDate(), user.dateOfBirth())
                 || ((GenderChoice) gender.getSelectedItem()).gender != user.gender();
     }
 
@@ -363,8 +362,8 @@ public final class ProfilePanel extends JPanel {
         String name = displayName.getText().strip();
         String url = avatarUrl.getText().strip();
         String place = address.getText().strip();
-        String birth = dateOfBirth.getText().strip();
-        JTextField firstInvalid = null;
+        LocalDate birthDate = dateOfBirth.getDate();
+        JComponent firstInvalid = null;
 
         if (name.isEmpty()) {
             firstInvalid = invalid(displayName, nameError, "Vui lòng nhập họ tên.", firstInvalid);
@@ -378,17 +377,11 @@ public final class ProfilePanel extends JPanel {
         if (place.length() > MAX_ADDRESS) {
             firstInvalid = invalid(address, addressError, "Địa chỉ tối đa " + MAX_ADDRESS + " ký tự.", firstInvalid);
         }
-        LocalDate birthDate = null;
-        if (!birth.isEmpty()) {
-            try {
-                birthDate = LocalDate.parse(birth, DATE);
-                if (!birthDate.isBefore(LocalDate.now())) {
-                    firstInvalid = invalid(dateOfBirth, dateError, "Ngày sinh phải trước hôm nay.", firstInvalid);
-                } else if (birthDate.isBefore(LocalDate.of(1900, 1, 1))) {
-                    firstInvalid = invalid(dateOfBirth, dateError, "Ngày sinh không hợp lệ.", firstInvalid);
-                }
-            } catch (DateTimeParseException error) {
-                firstInvalid = invalid(dateOfBirth, dateError, "Dạng dd/MM/yyyy, ví dụ 12/03/2004.", firstInvalid);
+        if (birthDate != null) {
+            if (!birthDate.isBefore(LocalDate.now())) {
+                firstInvalid = invalid(dateOfBirth, dateError, "Ngày sinh phải trước hôm nay.", firstInvalid);
+            } else if (birthDate.isBefore(LocalDate.of(1900, 1, 1))) {
+                firstInvalid = invalid(dateOfBirth, dateError, "Ngày sinh không hợp lệ.", firstInvalid);
             }
         }
         if (firstInvalid != null) {
@@ -404,7 +397,7 @@ public final class ProfilePanel extends JPanel {
                 ((GenderChoice) gender.getSelectedItem()).gender));
     }
 
-    private JTextField invalid(JTextField field, JLabel error, String message, JTextField first) {
+    private JComponent invalid(JComponent field, JLabel error, String message, JComponent first) {
         error.setText(message);
         field.setBorder(fieldBorder(ERROR));
         return first == null ? field : first;
@@ -412,9 +405,10 @@ public final class ProfilePanel extends JPanel {
 
     private void clearErrors() {
         for (JLabel label : new JLabel[] {nameError, avatarError, addressError, dateError}) label.setText(" ");
-        for (JTextField field : new JTextField[] {displayName, avatarUrl, address, dateOfBirth}) {
+        for (JTextField field : new JTextField[] {displayName, avatarUrl, address}) {
             field.setBorder(fieldBorder(BORDER));
         }
+        dateOfBirth.setBorder(fieldBorder(BORDER));
     }
 
     private void setStatus(String message, boolean error) {

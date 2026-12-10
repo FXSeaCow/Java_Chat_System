@@ -76,7 +76,7 @@ public final class ConversationListPanel extends JPanel {
             g.setColor(MUTED);
             g.setFont(getFont());
             var metrics = g.getFontMetrics();
-            g.drawString("Search conversations", getInsets().left,
+            g.drawString("Tìm cuộc trò chuyện", getInsets().left,
                     (getHeight() - metrics.getHeight()) / 2 + metrics.getAscent());
             g.dispose();
         }
@@ -106,22 +106,18 @@ public final class ConversationListPanel extends JPanel {
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
         top.setBorder(BorderFactory.createEmptyBorder(24, 20, 10, 20));
 
-        JLabel heading = new JLabel("Messages");
+        JLabel heading = new JLabel("Tin nhắn");
         heading.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 22));
         heading.setForeground(INK);
         JPanel headingRow = new JPanel(new BorderLayout());
         headingRow.setOpaque(false);
         headingRow.setAlignmentX(LEFT_ALIGNMENT);
-        headingRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
+        headingRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
         headingRow.add(heading, BorderLayout.WEST);
-        actionsButton.setText("+");
-        actionsButton.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 19));
-        actionsButton.setForeground(Color.WHITE);
-        actionsButton.setBackground(BLUE);
-        actionsButton.setFocusPainted(false);
         actionsButton.setToolTipText("Mở các chức năng khác");
+        actionsButton.getAccessibleContext().setAccessibleName("Mở các chức năng khác");
         actionsButton.setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
-        actionsButton.setPreferredSize(new Dimension(36, 36));
+        actionsButton.setPreferredSize(new Dimension(42, 42));
         actionsButton.setBorder(BorderFactory.createEmptyBorder());
 
         // Rounded popup menu (replaces the default Swing JPopupMenu look).
@@ -169,7 +165,7 @@ public final class ConversationListPanel extends JPanel {
         searchBox.add(search, BorderLayout.CENTER);
         top.add(searchBox);
         top.add(Box.createVerticalStrut(15));
-        JLabel recent = new JLabel("RECENT");
+        JLabel recent = new JLabel("GẦN ĐÂY");
         recent.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
         recent.setForeground(MUTED);
         recent.setAlignmentX(LEFT_ALIGNMENT);
@@ -676,6 +672,9 @@ public final class ConversationListPanel extends JPanel {
 
     private static final class RoundedActionButton extends JButton {
         RoundedActionButton() {
+            setBorderPainted(false);
+            setFocusPainted(false);
+            setRolloverEnabled(true);
             setContentAreaFilled(false);
             setOpaque(false);
         }
@@ -683,10 +682,31 @@ public final class ConversationListPanel extends JPanel {
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(getModel().isRollover() ? ChatTheme.TEAL_DARK : ChatTheme.TEAL);
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+            boolean pressed = getModel().isPressed();
+            boolean hover = getModel().isRollover();
+            int size = Math.min(getWidth(), getHeight()) - 4;
+            int x = (getWidth() - size) / 2;
+            int y = (getHeight() - size) / 2;
+            g.setColor(new Color(20, 90, 82, hover ? 45 : 28));
+            g.fillRoundRect(x, y + 3, size, size - 1, 15, 15);
+            g.setPaint(new java.awt.GradientPaint(x, y,
+                    hover ? new Color(48, 186, 169) : new Color(62, 194, 176),
+                    x + size, y + size, pressed ? new Color(20, 105, 101) : ChatTheme.TEAL_DARK));
+            g.fillRoundRect(x, y, size, size, 15, 15);
+            g.setColor(new Color(255, 255, 255, 70));
+            g.drawRoundRect(x + 1, y + 1, size - 3, size - 3, 13, 13);
+            g.setColor(Color.WHITE);
+            g.setStroke(new BasicStroke(2.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            int cx = getWidth() / 2;
+            int cy = getHeight() / 2 - (pressed ? -1 : 0);
+            g.drawLine(cx - 6, cy, cx + 6, cy);
+            g.drawLine(cx, cy - 6, cx, cy + 6);
+            if (hasFocus()) {
+                g.setColor(ChatTheme.INK);
+                g.setStroke(new BasicStroke(2f));
+                g.drawRoundRect(x - 2, y - 2, size + 4, size + 4, 18, 18);
+            }
             g.dispose();
-            super.paintComponent(graphics);
         }
     }
 

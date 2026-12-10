@@ -32,9 +32,10 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
-/** Searches messages already loaded for the active conversation. */
+/** Filters the active conversation's decrypted messages as history pages arrive. */
 final class HistorySearchPanel extends JPanel {
     private static final Color INK = ChatTheme.INK;
     private static final Color MUTED = ChatTheme.MUTED;
@@ -49,7 +50,10 @@ final class HistorySearchPanel extends JPanel {
     private final List<ChatMessage> messages = new ArrayList<>();
     private LongConsumer selectMessage = ignored -> { };
     private Runnable close = () -> { };
+    private Consumer<String> queryListener = ignored -> { };
     private long currentUserId;
+    private boolean loading;
+    private boolean failed;
 
     HistorySearchPanel() {
         super(new BorderLayout());
@@ -87,7 +91,7 @@ final class HistorySearchPanel extends JPanel {
         top.add(Box.createVerticalStrut(15));
         query.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         query.setForeground(INK);
-        query.setToolTipText("Tìm theo nội dung tin nhắn đã tải; bấm kết quả để đến tin nhắn");
+        query.setToolTipText("Tìm theo chuỗi nội dung trong toàn bộ hội thoại; bấm kết quả để đến tin nhắn");
         query.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
                 BorderFactory.createEmptyBorder(10, 11, 10, 11)));
@@ -112,9 +116,9 @@ final class HistorySearchPanel extends JPanel {
         add(scroll, BorderLayout.CENTER);
 
         query.getDocument().addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent event) { refresh(); }
-            public void removeUpdate(DocumentEvent event) { refresh(); }
-            public void changedUpdate(DocumentEvent event) { refresh(); }
+            public void insertUpdate(DocumentEvent event) { queryChanged(); }
+            public void removeUpdate(DocumentEvent event) { queryChanged(); }
+            public void changedUpdate(DocumentEvent event) { queryChanged(); }
         });
         refresh();
     }
@@ -144,16 +148,35 @@ final class HistorySearchPanel extends JPanel {
         close = listener == null ? () -> { } : listener;
     }
 
+    void setQueryListener(Consumer<String> listener) {
+        queryListener = listener == null ? ignored -> { } : listener;
+    }
+
+    String searchQuery() {
+        return query.getText().strip();
+    }
+
+    void setSearchState(boolean loading, boolean failed) {
+        this.loading = loading;
+        this.failed = failed;
+        refresh();
+    }
+
     void focusSearch() {
         query.requestFocusInWindow();
     }
 
+    private void queryChanged() {
+        refresh();
+        queryListener.accept(searchQuery());
+    }
+
     private void refresh() {
         results.removeAll();
-        String needle = fold(query.getText().strip());
+        String needle = fold(searchQuery());
         if (needle.isEmpty()) {
-            count.setText("Tìm trong các tin nhắn đã tải");
-            showHint("Nhập từ khóa để bắt đầu tìm kiếm");
+            count.setText("Tìm trong toàn bộ hội thoại");
+            showHint("Nhập chuỗi nội dung để bắt đầu tìm kiếm");
         } else {
             int matches = 0;
             for (ChatMessage message : messages) {
@@ -165,8 +188,10 @@ final class HistorySearchPanel extends JPanel {
                 results.add(Box.createVerticalStrut(5));
                 matches++;
             }
-            count.setText(matches + " kết quả");
-            if (matches == 0) showHint("Không tìm thấy tin nhắn phù hợp");
+            count.setText(matches + " kết quả" + (loading ? " · đang tìm tiếp..."
+                    : failed ? " · chưa tải hết lịch sử" : ""));
+            if (matches == 0) showHint(failed ? "Không tải được tin nhắn cũ. Hãy sửa chuỗi tìm kiếm để thử lại."
+                    : loading ? "Đang tìm trong tin nhắn cũ..." : "Không tìm thấy tin nhắn phù hợp");
         }
         results.revalidate();
         results.repaint();

@@ -9,6 +9,7 @@ import com.javachat.shared.model.ChatMessageStatus;
 import com.javachat.shared.model.ChatMessageType;
 import com.javachat.shared.model.ConversationType;
 import com.javachat.shared.model.MessageAttachment;
+import com.javachat.shared.model.User;
 import com.javachat.user.ui.ActionButton;
 
 import javax.swing.AbstractAction;
@@ -34,6 +35,7 @@ import javax.swing.Timer;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.plaf.basic.BasicScrollBarUI;
+import javax.imageio.ImageIO;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Dialog;
@@ -58,9 +60,13 @@ import java.awt.event.FocusEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Area;
+import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
+import java.awt.image.BufferedImage;
+import java.net.URI;
+import java.net.URLConnection;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -69,9 +75,12 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
@@ -124,6 +133,8 @@ public final class ChatPanel extends JPanel {
     private final JButton loadOlder = new JButton("Tải tin nhắn cũ");
     private final JLabel empty = new JLabel("Chưa có tin nhắn. Hãy bắt đầu cuộc trò chuyện!", SwingConstants.CENTER);
     private final List<ChatMessage> messages = new ArrayList<>();
+    private final Map<Long, String> senderNames = new HashMap<>();
+    private final Map<Long, String> senderAvatarUrls = new HashMap<>();
     private final java.util.Set<Long> selectedMessageIds = new java.util.LinkedHashSet<>();
     private final JPanel selectionBar = new JPanel(new BorderLayout());
     private final JLabel selectionCount = new JLabel();
@@ -157,6 +168,7 @@ public final class ChatPanel extends JPanel {
     private boolean searchOpen;
     private Consumer<MessageSendRequest> sendListener;
     private LongConsumer loadOlderListener = ignored -> { };
+    private java.util.function.BiConsumer<Long, String> searchListener = (id, query) -> { };
     private LongConsumer clearHistoryListener = ignored -> { };
     private boolean hasOlderHistory;
     private boolean historyLoading;
@@ -179,7 +191,6 @@ public final class ChatPanel extends JPanel {
     }
     private Consumer<AiDtos.ChatRequest> aiSuggestionListener;
     private boolean aiLoading;
-    private AiDtos.Action aiAction = AiDtos.Action.SUGGEST;
     private String draftAtAiRequest = "";
 
     public ChatPanel() {
@@ -214,13 +225,14 @@ public final class ChatPanel extends JPanel {
         south.add(footer, BorderLayout.SOUTH);
         south.setBackground(CANVAS);
         aiPanel.setVisible(false);
-        aiPanel.setGenerateAction(() -> requestAiSuggestion(AiDtos.Action.SUGGEST));
-        aiPanel.setRewriteAction(() -> requestAiSuggestion(AiDtos.Action.REWRITE));
-        aiPanel.setInsertAction(this::insertAiSuggestion);
+        aiPanel.setGenerateAction(this::requestAiSuggestion);
         aiPanel.setCloseAction(() -> aiPanel.setVisible(false));
         add(south, BorderLayout.SOUTH);
         historySearch.setSelectMessageListener(this::focusMessage);
         historySearch.setCloseListener(() -> showSearch(false));
+        historySearch.setQueryListener(query -> {
+            if (searchOpen && conversationId() > 0) searchListener.accept(conversationId(), query);
+        });
         loadOlder.setForeground(ChatTheme.TEAL_DARK);
         loadOlder.setContentAreaFilled(false);
         loadOlder.setFocusPainted(false);
@@ -238,6 +250,28 @@ public final class ChatPanel extends JPanel {
         currentUserId = userId;
         historySearch.setCurrentUserId(userId);
         renderMessages();
+    }
+
+    public void setChatUsers(List<User> users) {
+        Map<Long, String> names = new HashMap<>();
+        Map<Long, String> avatarUrls = new HashMap<>();
+        if (users != null) {
+            for (User user : users) {
+                if (user == null) continue;
+                String name = user.displayName();
+                if (name == null || name.isBlank()) name = user.username();
+                if (name != null && !name.isBlank()) names.put(user.id(), name);
+                if (user.avatarUrl() != null && !user.avatarUrl().isBlank())
+                    avatarUrls.put(user.id(), user.avatarUrl().strip());
+            }
+        }
+        if (senderNames.equals(names) && senderAvatarUrls.equals(avatarUrls)) return;
+        senderNames.clear();
+        senderNames.putAll(names);
+        senderAvatarUrls.clear();
+        senderAvatarUrls.putAll(avatarUrls);
+        if (conversation != null && conversation.conversation().type() == ConversationType.GROUP)
+            renderPreservingPosition();
     }
 
     public void setSendListener(Consumer<MessageSendRequest> listener) {
@@ -259,6 +293,18 @@ public final class ChatPanel extends JPanel {
         loadOlderListener = listener == null ? ignored -> { } : listener;
     }
 
+    public void setSearchListener(java.util.function.BiConsumer<Long, String> listener) {
+        searchListener = listener == null ? (id, query) -> { } : listener;
+    }
+
+    public boolean isSearching(long conversationId) {
+        return searchOpen && conversationId() == conversationId && !historySearch.searchQuery().isEmpty();
+    }
+
+    public void setSearchState(long conversationId, boolean loading, boolean failed) {
+        if (conversationId == conversationId()) historySearch.setSearchState(loading, failed);
+    }
+
     public void setClearHistoryListener(LongConsumer listener) {
         clearHistoryListener = listener == null ? ignored -> { } : listener;
     }
@@ -277,7 +323,7 @@ public final class ChatPanel extends JPanel {
         historyLoading = false;
         historyLoadFailed = false;
         replaceMessages(history);
-        renderPreservingPosition();
+        if (!searchOpen) renderPreservingPosition();
     }
 
     public void setAiSuggestionListener(Consumer<AiDtos.ChatRequest> listener) {
@@ -290,8 +336,24 @@ public final class ChatPanel extends JPanel {
         aiLoading = false;
         if (response == null || response.response() == null || response.response().isBlank()) {
             aiPanel.setError("AI không trả về gợi ý. Hãy thử lại.");
+            aiPanel.setVisible(true);
+            south.revalidate();
         } else {
-            aiPanel.setSuggestion(response.response());
+            String suggestion = response.response().strip();
+            String currentDraft = composer.getText();
+            if (currentDraft.equals(draftAtAiRequest) || currentDraft.isBlank()) {
+                composer.setText(suggestion);
+                composer.setCaretPosition(composer.getDocument().getLength());
+            } else {
+                String retainedDraft = currentDraft.stripTrailing();
+                composer.setText(retainedDraft + "\n\n" + suggestion);
+                composer.select(retainedDraft.length() + 2, composer.getDocument().getLength());
+            }
+            aiPanel.reset(aiSuggestionListener != null);
+            aiPanel.setVisible(false);
+            south.revalidate();
+            south.repaint();
+            composer.requestFocusInWindow();
         }
     }
 
@@ -299,6 +361,8 @@ public final class ChatPanel extends JPanel {
         if (conversationId != conversationId() || !aiLoading) return;
         aiLoading = false;
         aiPanel.setError(message);
+        aiPanel.setVisible(true);
+        south.revalidate();
     }
 
     public long conversationId() {
@@ -324,6 +388,7 @@ public final class ChatPanel extends JPanel {
             historyLoadFailed = false;
             composer.setText("");
             focusedMessageId = -1;
+            historySearch.setSearchState(false, false);
             historySearch.setConversationTitle(ConversationListPanel.title(item));
             historySearch.setMessages(List.of());
             showSearch(false);
@@ -497,14 +562,20 @@ public final class ChatPanel extends JPanel {
     }
 
     private void showSearch(boolean visible) {
+        boolean wasOpen = searchOpen;
         searchOpen = visible;
+        if (!visible) historySearch.setSearchState(false, false);
         body.removeAll();
         body.add(selectionBar, BorderLayout.NORTH);
         body.add(visible ? historySearch : scroll, BorderLayout.CENTER);
         south.setVisible(!visible);
         body.revalidate();
         body.repaint();
-        if (visible) SwingUtilities.invokeLater(historySearch::focusSearch);
+        if (wasOpen && !visible) renderPreservingPosition();
+        if (visible) {
+            SwingUtilities.invokeLater(historySearch::focusSearch);
+            if (isSearching(conversationId())) searchListener.accept(conversationId(), historySearch.searchQuery());
+        }
     }
 
     private void focusMessage(long messageId) {
@@ -583,7 +654,7 @@ public final class ChatPanel extends JPanel {
         input.add(centered(0, aiButton), BorderLayout.WEST);
         input.add(composer, BorderLayout.CENTER);
 
-        sendButton.setPreferredSize(new Dimension(36, 36));
+        sendButton.setPreferredSize(new Dimension(40, 40));
         sendButton.setToolTipText("Gửi tin nhắn");
         sendButton.addActionListener(event -> sendMessage());
         JButton emoji = new IconButton(Glyph.SMILE, "Chèn emoji");
@@ -610,7 +681,7 @@ public final class ChatPanel extends JPanel {
                 && !conversationBlocked && !composer.getText().isBlank());
     }
 
-    private void requestAiSuggestion(AiDtos.Action action) {
+    private void requestAiSuggestion() {
         if (conversation == null || aiLoading) return;
         if (aiSuggestionListener == null) {
             aiPanel.reset(false);
@@ -618,70 +689,39 @@ public final class ChatPanel extends JPanel {
         }
         String draft = aiPanel.draft().strip();
         if (draft.isEmpty()) draft = composer.getText().strip();
-        if (action == AiDtos.Action.REWRITE && draft.isEmpty()) {
-            aiPanel.setError("Hãy nhập bản nháp trước khi chỉnh.");
+        List<ChatMessage> context = messages.stream()
+                .filter(message -> message.messageType() == ChatMessageType.TEXT
+                        && message.status() != ChatMessageStatus.DELETED
+                        && message.content() != null && !message.content().isBlank())
+                .toList();
+        if (context.isEmpty() && draft.isEmpty()) {
+            aiPanel.setError("Hãy nhập ý muốn nhắn hoặc mở hội thoại đã có tin nhắn.");
             return;
         }
-        String prompt;
-        if (action == AiDtos.Action.REWRITE) {
-            prompt = draft;
-        } else {
-            List<ChatMessage> context = messages.stream()
-                    .filter(message -> message.messageType() == ChatMessageType.TEXT
-                            && message.status() != ChatMessageStatus.DELETED
-                            && message.content() != null && !message.content().isBlank())
-                    .toList();
-            if (context.isEmpty() && draft.isEmpty()) {
-                aiPanel.setError("Hãy nhập ý muốn nhắn hoặc mở hội thoại đã có tin nhắn.");
-                return;
-            }
-            StringBuilder contextPrompt = new StringBuilder("Gợi ý một câu trả lời ngắn gọn, tự nhiên bằng tiếng Việt. "
-                    + "Chỉ trả về nội dung tin nhắn, không giải thích.\n");
-            if (!context.isEmpty()) contextPrompt.append("Hội thoại:\n");
-            for (ChatMessage message : context.subList(Math.max(0, context.size() - 6), context.size())) {
-                String content = message.content().strip();
-                if (content.length() > 500) content = content.substring(content.length() - 500);
-                contextPrompt.append(message.senderId() != null && message.senderId() == currentUserId ? "Bạn: " : "Người kia: ")
-                        .append(content).append('\n');
-            }
-            if (!draft.isEmpty()) contextPrompt.append("Ý muốn nhắn:\n").append(draft).append('\n');
-            prompt = contextPrompt.toString();
+        StringBuilder contextPrompt = new StringBuilder("Gợi ý một câu trả lời ngắn gọn, tự nhiên bằng tiếng Việt. "
+                + "Chỉ trả về nội dung tin nhắn, không giải thích.\n");
+        if (!context.isEmpty()) contextPrompt.append("Hội thoại:\n");
+        for (ChatMessage message : context.subList(Math.max(0, context.size() - 6), context.size())) {
+            String content = message.content().strip();
+            if (content.length() > 500) content = content.substring(content.length() - 500);
+            contextPrompt.append(message.senderId() != null && message.senderId() == currentUserId ? "Bạn: " : "Người kia: ")
+                    .append(content).append('\n');
         }
+        if (!draft.isEmpty()) contextPrompt.append("Ý muốn nhắn:\n").append(draft).append('\n');
+        String prompt = contextPrompt.toString();
         if (prompt.length() > 4_000) {
-            aiPanel.setError("Bản nháp quá dài để xử lý bằng AI (tối đa 4.000 ký tự).");
+            aiPanel.setError("Nội dung quá dài để xử lý bằng AI (tối đa 4.000 ký tự).");
             return;
         }
-        aiAction = action;
         draftAtAiRequest = composer.getText();
         aiLoading = true;
-        aiPanel.setLoading(action == AiDtos.Action.REWRITE);
+        aiPanel.setLoading();
         try {
-            aiSuggestionListener.accept(new AiDtos.ChatRequest(conversationId(), prompt, action));
+            aiSuggestionListener.accept(new AiDtos.ChatRequest(conversationId(), prompt, AiDtos.Action.SUGGEST));
         } catch (RuntimeException exception) {
             aiLoading = false;
             aiPanel.setError("Không thể gửi yêu cầu gợi ý. Hãy thử lại.");
         }
-    }
-
-    private void insertAiSuggestion() {
-        String text = aiPanel.suggestion().strip();
-        if (text.isEmpty()) return;
-        if (aiAction == AiDtos.Action.REWRITE) {
-            if (!composer.getText().equals(draftAtAiRequest)) {
-                aiPanel.setError("Bản nháp đã thay đổi. Hãy bấm Chỉnh bản nháp lần nữa.");
-                return;
-            }
-            composer.setText(text);
-            composer.requestFocusInWindow();
-            aiPanel.reset(aiSuggestionListener != null);
-            aiPanel.setVisible(false);
-            return;
-        }
-        String draft = composer.getText();
-        composer.setText(draft.isBlank() ? text : draft.stripTrailing() + "\n" + text);
-        composer.requestFocusInWindow();
-        aiPanel.reset(aiSuggestionListener != null);
-        aiPanel.setVisible(false);
     }
 
     private void sendMessage() {
@@ -872,16 +912,122 @@ public final class ChatPanel extends JPanel {
         JPanel stack = new JPanel();
         stack.setOpaque(false);
         stack.setLayout(new BoxLayout(stack, BoxLayout.Y_AXIS));
+        if (conversation != null && conversation.conversation().type() == ConversationType.GROUP) {
+            String senderName = own ? "Bạn" : senderNames.getOrDefault(message.senderId(),
+                    message.senderId() == null ? "Thành viên không xác định" : "Thành viên #" + message.senderId());
+            JLabel sender = new JLabel(senderName);
+            sender.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
+            sender.setForeground(own ? ChatTheme.TEAL_DARK : INK);
+            sender.setAlignmentX(own ? RIGHT_ALIGNMENT : LEFT_ALIGNMENT);
+            stack.add(sender);
+            stack.add(Box.createVerticalStrut(4));
+        }
         bubble.setAlignmentX(own ? RIGHT_ALIGNMENT : LEFT_ALIGNMENT);
         stack.add(bubble);
         stack.add(Box.createVerticalStrut(3));
         stack.add(time);
-        if (message.senderId() != null && !selectingMessages) {
-            row.add(withMessageActions(stack, message, own));
+        JPanel messageContent = message.senderId() != null && !selectingMessages
+                ? withMessageActions(stack, message, own) : stack;
+        if (!own && conversation != null && conversation.conversation().type() == ConversationType.GROUP) {
+            String name = senderNames.getOrDefault(message.senderId(),
+                    message.senderId() == null ? "Thành viên không xác định" : "Thành viên #" + message.senderId());
+            JPanel pair = new JPanel(new BorderLayout(8, 0));
+            pair.setOpaque(false);
+            JPanel avatarSlot = new JPanel(new BorderLayout());
+            avatarSlot.setOpaque(false);
+            avatarSlot.setBorder(BorderFactory.createEmptyBorder(0, 0, 13, 0));
+            avatarSlot.add(new SenderAvatar(name, senderAvatarUrls.get(message.senderId())), BorderLayout.SOUTH);
+            pair.add(avatarSlot, BorderLayout.WEST);
+            pair.add(messageContent, BorderLayout.CENTER);
+            row.add(pair);
         } else {
-            row.add(stack);
+            row.add(messageContent);
         }
         return row;
+    }
+
+    private static final class SenderAvatar extends JPanel {
+        private static final int SIZE = 30;
+        private static final Color[] COLORS = {
+                new Color(66, 156, 147), new Color(170, 143, 102),
+                new Color(91, 142, 162), new Color(152, 126, 160)
+        };
+        private static final Map<String, CompletableFuture<BufferedImage>> IMAGES = new ConcurrentHashMap<>();
+        private final String initials;
+        private final Color color;
+        private BufferedImage image;
+
+        SenderAvatar(String name, String url) {
+            String[] words = name.strip().split("\\s+");
+            initials = words.length > 1
+                    ? (words[0].substring(0, 1) + words[words.length - 1].substring(0, 1)).toUpperCase(Locale.ROOT)
+                    : name.substring(0, 1).toUpperCase(Locale.ROOT);
+            color = COLORS[Math.floorMod(name.hashCode(), COLORS.length)];
+            setOpaque(false);
+            setPreferredSize(new Dimension(SIZE, SIZE));
+            setToolTipText(name);
+            getAccessibleContext().setAccessibleName("Ảnh đại diện của " + name);
+            if (url != null && isHttpUrl(url)) {
+                IMAGES.computeIfAbsent(url, key -> CompletableFuture.supplyAsync(() -> loadImage(key)))
+                        .thenAccept(result -> SwingUtilities.invokeLater(() -> {
+                            image = result;
+                            repaint();
+                        }));
+            }
+        }
+
+        private static boolean isHttpUrl(String value) {
+            try {
+                URI uri = URI.create(value);
+                return ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                        && uri.getHost() != null;
+            } catch (IllegalArgumentException error) {
+                return false;
+            }
+        }
+
+        private static BufferedImage loadImage(String url) {
+            try {
+                URLConnection connection = URI.create(url).toURL().openConnection();
+                connection.setConnectTimeout(4000);
+                connection.setReadTimeout(4000);
+                connection.setRequestProperty("User-Agent", "E-Chat-Desktop");
+                try (var input = connection.getInputStream()) {
+                    BufferedImage source = ImageIO.read(input);
+                    if (source == null) return null;
+                    BufferedImage thumbnail = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
+                    Graphics2D g = thumbnail.createGraphics();
+                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    double scale = Math.max((double) SIZE / source.getWidth(), (double) SIZE / source.getHeight());
+                    int width = (int) Math.ceil(source.getWidth() * scale);
+                    int height = (int) Math.ceil(source.getHeight() * scale);
+                    g.drawImage(source, (SIZE - width) / 2, (SIZE - height) / 2, width, height, null);
+                    g.dispose();
+                    return thumbnail;
+                }
+            } catch (Exception error) {
+                return null;
+            }
+        }
+
+        @Override protected void paintComponent(Graphics graphics) {
+            Graphics2D g = aa(graphics);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            Ellipse2D circle = new Ellipse2D.Double(0, 0, SIZE, SIZE);
+            if (image == null) {
+                g.setColor(color);
+                g.fill(circle);
+                g.setColor(Color.WHITE);
+                g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
+                var metrics = g.getFontMetrics();
+                g.drawString(initials, (SIZE - metrics.stringWidth(initials)) / 2,
+                        (SIZE - metrics.getHeight()) / 2 + metrics.getAscent());
+            } else {
+                g.setClip(circle);
+                g.drawImage(image, 0, 0, null);
+            }
+            g.dispose();
+        }
     }
 
     private JPanel withMessageActions(JPanel message, ChatMessage chatMessage, boolean own) {
@@ -1473,7 +1619,7 @@ public final class ChatPanel extends JPanel {
                 g.setPaint(new GradientPaint(-r, -r, mix(SKY, Color.WHITE, hover ? 0.18f : 0.08f),
                         r, r, mix(SKY, ChatTheme.TEAL_DARK, 0.5f)));
             } else {
-                g.setColor(new Color(159, 216, 203));
+                g.setColor(new Color(226, 238, 231));
             }
             g.fillOval(-r, -r, r * 2, r * 2);
             Path2D.Double plane = new Path2D.Double();
@@ -1483,7 +1629,7 @@ public final class ChatPanel extends JPanel {
             plane.lineTo(-3.5, 0);
             plane.closePath();
             g.translate(1, 0);
-            g.setColor(Color.WHITE);
+            g.setColor(isEnabled() ? Color.WHITE : new Color(119, 165, 155));
             g.fill(plane);
             g.dispose();
         }
@@ -1491,7 +1637,7 @@ public final class ChatPanel extends JPanel {
 
     private enum Glyph { SEARCH, PHONE, MORE, SMILE, SPARKLE }
 
-    /** Flat icon button with a painted glyph (no dependence on font symbols). */
+    /** Compact toolbar button with matching resting, hover and focus states. */
     private static final class IconButton extends JButton {
         private final Glyph glyph;
         private boolean hover;
@@ -1499,11 +1645,13 @@ public final class ChatPanel extends JPanel {
         IconButton(Glyph glyph, String tooltip) {
             this.glyph = glyph;
             setToolTipText(tooltip);
+            getAccessibleContext().setAccessibleName(tooltip);
             setBorder(null);
             setContentAreaFilled(false);
             setFocusPainted(false);
             setOpaque(false);
-            setPreferredSize(new Dimension(34, 34));
+            setRolloverEnabled(true);
+            setPreferredSize(new Dimension(36, 36));
             setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
             addMouseListener(new MouseAdapter() {
                 @Override public void mouseEntered(MouseEvent event) { hover = true; repaint(); }
@@ -1515,9 +1663,22 @@ public final class ChatPanel extends JPanel {
         protected void paintComponent(Graphics graphics) {
             Graphics2D g = aa(graphics);
             int side = Math.min(getWidth(), getHeight());
-            if (hover && isEnabled()) {
-                g.setColor(SOFT);
-                g.fillRoundRect((getWidth() - side) / 2, (getHeight() - side) / 2, side, side, 12, 12);
+            int boxX = (getWidth() - side) / 2;
+            int boxY = (getHeight() - side) / 2;
+            boolean pressed = getModel().isPressed();
+            g.setColor(!isEnabled() ? new Color(242, 243, 239)
+                    : pressed ? new Color(211, 234, 225)
+                    : hover ? new Color(221, 243, 235)
+                    : glyph == Glyph.SPARKLE ? new Color(230, 248, 241)
+                    : new Color(246, 249, 244));
+            g.fillRoundRect(boxX, boxY, side, side, 13, 13);
+            g.setColor(hover && isEnabled() ? new Color(159, 209, 192) : new Color(222, 233, 223));
+            g.setStroke(new BasicStroke(1f));
+            g.drawRoundRect(boxX, boxY, side - 1, side - 1, 13, 13);
+            if (hasFocus()) {
+                g.setColor(ChatTheme.TEAL_DARK);
+                g.setStroke(new BasicStroke(1.8f));
+                g.drawRoundRect(boxX + 2, boxY + 2, side - 5, side - 5, 10, 10);
             }
             Color color = !isEnabled() ? new Color(MUTED.getRed(), MUTED.getGreen(), MUTED.getBlue(), 120)
                     : glyph == Glyph.SPARKLE ? BLUE : INK;
@@ -1527,7 +1688,7 @@ public final class ChatPanel extends JPanel {
             int cy = getHeight() / 2;
             if (hover && isEnabled()) {
                 g.translate(cx, cy);
-                g.scale(1.1, 1.1);
+                g.scale(1.05, 1.05);
                 g.translate(-cx, -cy);
             }
             switch (glyph) {
