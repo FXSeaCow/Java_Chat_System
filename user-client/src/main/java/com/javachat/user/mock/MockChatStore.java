@@ -101,7 +101,7 @@ public final class MockChatStore {
                 store.clearedThrough.put(conversationId, cutoff.longValue());
             store.members.add(new ConversationMember(conversationId,
                     userId, enumValue(MemberRole.class, row, "member_role"),
-                    instant(row, "joined_at"), instant(row, "left_at"), instant(row, "last_read_at")));
+                    instant(row, "joined_at"), instant(row, "left_at"), instant(row, "last_read_at"), text(row, "nickname")));
         }
         for (Object value : Json.array(snapshot.getOrDefault("hiddenMessageIds", List.of()))) {
             Map<String, Object> row = Json.object(value);
@@ -305,7 +305,7 @@ public final class MockChatStore {
         if (advanced) {
             members.remove(previous);
             members.add(new ConversationMember(previous.conversationId(), previous.userId(), previous.role(),
-                    previous.joinedAt(), previous.leftAt(), event.lastReadAt()));
+                    previous.joinedAt(), previous.leftAt(), event.lastReadAt(), previous.nickname()));
         }
         if (event.userId() == currentUserId) {
             long unread = messages.getOrDefault(event.conversationId(), List.of()).stream()
@@ -490,12 +490,28 @@ public final class MockChatStore {
         return messageTotals.getOrDefault(conversationId, loaded) > loaded;
     }
 
+    public boolean searchable(ChatMessage message) {
+        return message.status() != ChatMessageStatus.DELETED && message.messageType() != ChatMessageType.SYSTEM
+                && message.content() != null && !hiddenMessageIds.contains(message.id())
+                && !recalledMessageIds.contains(message.id())
+                && message.id() > clearedThrough.getOrDefault(message.conversationId(), 0L);
+    }
+
     public void addHistoryPage(long conversationId, List<ChatMessage> page, boolean hasMore) {
+        List<ChatMessage> loaded = messages.computeIfAbsent(conversationId, ignored -> new ArrayList<>());
+        Set<Long> known = new java.util.HashSet<>();
+        for (ChatMessage message : loaded) known.add(message.id());
         for (ChatMessage message : page) {
             if (message.conversationId() != conversationId)
                 throw new IllegalArgumentException("History page belongs to another conversation");
-            if (message.id() > clearedThrough.getOrDefault(conversationId, 0L)) upsertMessage(message);
+            if (!known.add(message.id())) continue;
+            ChatMessage visible = visibleMessage(message);
+            if (visible != null) {
+                loaded.add(visible);
+                nextMessageId = Math.max(nextMessageId, visible.id() + 1);
+            }
         }
+        loaded.sort(MESSAGE_ORDER);
         olderHistory.put(conversationId, hasMore);
     }
 
@@ -521,7 +537,7 @@ public final class MockChatStore {
             members.add(previous != null && previous.lastReadAt() != null
                     && (fresh.lastReadAt() == null || previous.lastReadAt().isAfter(fresh.lastReadAt()))
                     ? new ConversationMember(fresh.conversationId(), fresh.userId(), fresh.role(),
-                            fresh.joinedAt(), fresh.leftAt(), previous.lastReadAt()) : fresh);
+                            fresh.joinedAt(), fresh.leftAt(), previous.lastReadAt(), fresh.nickname()) : fresh);
         }
         groups.putAll(latest.groups);
         Set<Long> newlyHidden = new java.util.HashSet<>(latest.hiddenMessageIds);
@@ -619,19 +635,27 @@ public final class MockChatStore {
         return true;
     }
 
-    private void upsertMessage(ChatMessage message) {
+    private static final Comparator<ChatMessage> MESSAGE_ORDER = Comparator.comparing(ChatMessage::createdAt,
+            Comparator.nullsLast(Comparator.naturalOrder())).thenComparingLong(ChatMessage::id);
+
+    private ChatMessage visibleMessage(ChatMessage message) {
         if (hiddenMessageIds.contains(message.id())
-                || message.id() <= clearedThrough.getOrDefault(message.conversationId(), 0L)) return;
+                || message.id() <= clearedThrough.getOrDefault(message.conversationId(), 0L)) return null;
         ChatMessage visible = message;
         if (recalledMessageIds.contains(message.id()) && message.status() != ChatMessageStatus.DELETED)
             visible = new ChatMessage(message.id(), message.conversationId(), message.senderId(),
                     message.replyToId(), "", message.messageType(), ChatMessageStatus.DELETED,
                     message.createdAt(), Instant.now(), List.of());
+        return visible;
+    }
+
+    private void upsertMessage(ChatMessage message) {
+        ChatMessage visible = visibleMessage(message);
+        if (visible == null) return;
         List<ChatMessage> items = messages.computeIfAbsent(message.conversationId(), ignored -> new ArrayList<>());
         items.removeIf(existing -> existing.id() == message.id());
         items.add(visible);
-        items.sort(Comparator.comparing(ChatMessage::createdAt,
-                Comparator.nullsLast(Comparator.naturalOrder())).thenComparingLong(ChatMessage::id));
+        items.sort(MESSAGE_ORDER);
         nextMessageId = Math.max(nextMessageId, message.id() + 1);
     }
 
@@ -742,6 +766,7 @@ public final class MockChatStore {
         ChatMessage last = messages.getOrDefault(conversation.id(), List.of()).stream()
                 .max(Comparator.comparing(ChatMessage::createdAt).thenComparingLong(ChatMessage::id)).orElse(null);
         ConversationMember mine = activeMember(conversation.id(), currentUserId);
+        if (mine == null) return new ConversationSummary(conversation, title, avatarUrl, last, 0);
         int loadedUnread = (int) messages.getOrDefault(conversation.id(), List.of()).stream()
                 .filter(message -> message.senderId() != null
                         && message.senderId() != currentUserId

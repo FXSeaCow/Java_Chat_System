@@ -2,6 +2,33 @@
 
 Hướng dẫn chạy trên Windows từ thư mục gốc của repository.
 
+## Tìm tin nhắn trong tất cả hội thoại
+
+Nhập từ khóa vào ô **Tìm hội thoại, tin nhắn** trong danh sách chat. Có thể gõ tiếng Việt
+không dấu. Chọn một kết quả để mở hội thoại và làm nổi bật tin nhắn. Nhấn **Esc** để thoát.
+Tắt bộ lọc **Chỉ hiện chưa đọc** nếu muốn tìm cả các hội thoại đã đọc.
+
+Ứng dụng tìm trên máy, tải thêm các trang lịch sử cũ khi cần và chỉ tìm trong nội dung
+tài khoản đọc được. Nếu kết quả chưa đầy đủ, kiểm tra kết nối và khóa nhóm rồi nhấn **Thử lại**.
+
+## Ảnh đại diện cá nhân
+
+Với database cũ, chạy [profile-avatar.sql](database/migrations/profile-avatar.sql) một lần trước khi tải ảnh.
+Trong hồ sơ, chọn **Chọn ảnh từ máy** → **Dùng ảnh này** → **Lưu thay đổi**.
+Ảnh JPG hoặc PNG tối đa 10 MB được cắt giữa và thu nhỏ thành JPEG 160 × 160 trước khi gửi.
+Ảnh đã lưu bằng URL vẫn hiển thị. Chọn **Xóa ảnh** và lưu để quay về chữ cái đại diện.
+
+## Thông tin nhóm
+
+Với database đã có sẵn, chạy một lần [group-customization.sql](database/migrations/group-customization.sql)
+trong SQL Editor trước khi dùng ảnh nhóm và biệt danh. Database mới dùng `database/schema.sql` đã có các cột này.
+
+Trong cuộc trò chuyện nhóm, nhấn **ⓘ** để mở bảng bên phải. Mọi thành viên có thể đổi tên và ảnh nhóm.
+Chỉ trưởng nhóm và quản trị viên được thêm hoặc xóa thành viên khác.
+Mỗi thành viên có thể mở **•••** cạnh một người
+để đổi biệt danh trong nhóm hoặc xóa bằng cách để trống. Chỉ trưởng nhóm được chuyển
+quyền cho thành viên khác. Sau khi xác nhận, trưởng nhóm cũ trở thành thành viên thường.
+
 ## Yêu cầu
 
 - JDK 21 trở lên (`java` và `javac` trong `PATH`). Backend dùng Spring Boot 4.2.

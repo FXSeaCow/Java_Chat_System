@@ -248,7 +248,9 @@ public final class FriendRequestsPanel extends JPanel {
             selected = isSelected;
             long otherId = showIncoming ? request.requesterId() : request.addresseeId();
             String display = displayName(otherId);
-            avatar.setText(display.substring(0, 1).toUpperCase());
+            avatar.setIcon(com.javachat.user.ui.groups.AvatarPhoto.icon(users.containsKey(otherId) ? users.get(otherId).avatarUrl() : null, 44));
+            avatar.setOpaque(avatar.getIcon() == null);
+            avatar.setText(avatar.getIcon() != null ? "" : display.substring(0, 1).toUpperCase());
             name.setText(display);
             String date = request.createdAt() == null ? ""
                     : " · " + DATE.format(request.createdAt().atZone(ZoneId.systemDefault()));

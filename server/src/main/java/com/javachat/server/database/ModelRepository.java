@@ -76,14 +76,14 @@ public final class ModelRepository {
     }
 
     public Optional<ConversationMember> member(long conversationId, long userId) throws SQLException {
-        return one("SELECT conversation_id, user_id, member_role, joined_at, left_at, last_read_at "
-                + "FROM public.conversation_members WHERE conversation_id = ? AND user_id = ?",
+        return one("SELECT conversation_id, user_id, member_role, joined_at, left_at, last_read_at, to_jsonb(cm)->>'nickname' AS nickname "
+                + "FROM public.conversation_members cm WHERE conversation_id = ? AND user_id = ?",
                 ModelRepository::member, conversationId, userId);
     }
 
     public List<ConversationMember> members(long conversationId) throws SQLException {
-        return list("SELECT conversation_id, user_id, member_role, joined_at, left_at, last_read_at "
-                + "FROM public.conversation_members WHERE conversation_id = ? ORDER BY joined_at, user_id",
+        return list("SELECT conversation_id, user_id, member_role, joined_at, left_at, last_read_at, to_jsonb(cm)->>'nickname' AS nickname "
+                + "FROM public.conversation_members cm WHERE conversation_id = ? ORDER BY joined_at, user_id",
                 ModelRepository::member, conversationId);
     }
 
@@ -296,7 +296,7 @@ public final class ModelRepository {
     private static ConversationMember member(ResultSet r) throws SQLException {
         return new ConversationMember(r.getLong("conversation_id"), r.getLong("user_id"),
                 MemberRole.valueOf(r.getString("member_role")), time(r, "joined_at"),
-                time(r, "left_at"), time(r, "last_read_at"));
+                time(r, "left_at"), time(r, "last_read_at"), r.getString("nickname"));
     }
 
     private static GroupDetails group(ResultSet r) throws SQLException {

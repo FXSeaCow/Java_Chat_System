@@ -79,7 +79,7 @@ public final class ConversationListPanel extends JPanel {
             g.setColor(MUTED);
             g.setFont(getFont());
             var metrics = g.getFontMetrics();
-            g.drawString("Tìm cuộc trò chuyện", getInsets().left,
+            g.drawString("Tìm hội thoại, tin nhắn", getInsets().left,
                     (getHeight() - metrics.getHeight()) / 2 + metrics.getAscent());
             g.dispose();
         }
@@ -88,6 +88,9 @@ public final class ConversationListPanel extends JPanel {
     private final PillButton unreadButton = new PillButton("Chưa đọc");
     private final JButton actionsButton = new RoundedActionButton();
     private final JLabel empty = new JLabel("Chưa có hội thoại", SwingConstants.CENTER);
+    private final JLabel recent = new JLabel("GẦN ĐÂY");
+    private final JButton clearSearch = new JButton("×");
+    private GlobalSearchResults global;
     private final JPanel center = new JPanel(new BorderLayout());
     private final JLabel pendingGroup = new JLabel();
     private final JPanel onlineStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
@@ -100,7 +103,6 @@ public final class ConversationListPanel extends JPanel {
     private boolean updatingConversations;
     private Runnable findPeopleListener = () -> { };
     private Runnable createGroupListener = () -> { };
-    private Runnable manageGroupListener = () -> { };
     private Consumer<User> openOnlineFriend = ignored -> { };
 
     public ConversationListPanel() {
@@ -132,7 +134,6 @@ public final class ConversationListPanel extends JPanel {
         StyledPopup actions = new StyledPopup();
         actions.add(new PopupItem("Tìm người", () -> findPeopleListener.run()));
         actions.add(new PopupItem("Tạo nhóm chat", () -> createGroupListener.run()));
-        actions.add(new PopupItem("Quản lý nhóm chat", () -> manageGroupListener.run()));
         actions.add(new PopupSeparator());
         unreadItem = new PopupItem("Chỉ hiện chưa đọc", () -> { unreadOnly = !unreadOnly; refresh(); });
         actions.add(unreadItem);
@@ -171,9 +172,21 @@ public final class ConversationListPanel extends JPanel {
             }
         });
         searchBox.add(search, BorderLayout.CENTER);
+        clearSearch.setBorder(BorderFactory.createEmptyBorder(0, 5, 0, 0));
+        clearSearch.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 18));
+        clearSearch.setForeground(MUTED);
+        clearSearch.setToolTipText("Xóa tìm kiếm");
+        clearSearch.setContentAreaFilled(false);
+        clearSearch.setVisible(false);
+        clearSearch.addActionListener(e -> search.setText(""));
+        searchBox.add(clearSearch, BorderLayout.EAST);
+        search.addActionListener(e -> { if (searching()) global.openSelected(); });
+        search.registerKeyboardAction(e -> { if (searching()) global.focusFirst(); },
+                javax.swing.KeyStroke.getKeyStroke("DOWN"), WHEN_FOCUSED);
+        registerKeyboardAction(e -> search.setText(""), javax.swing.KeyStroke.getKeyStroke("ESCAPE"),
+                WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
         top.add(searchBox);
         top.add(Box.createVerticalStrut(15));
-        JLabel recent = new JLabel("GẦN ĐÂY");
         recent.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
         recent.setForeground(MUTED);
         recent.setAlignmentX(LEFT_ALIGNMENT);
@@ -255,7 +268,7 @@ public final class ConversationListPanel extends JPanel {
                 if (user != null) onlineStrip.add(onlineFriendButton(user));
             }
         }
-        onlineScroll.setVisible(onlineStrip.getComponentCount() > 0);
+        onlineScroll.setVisible(!searching() && onlineStrip.getComponentCount() > 0);
         onlineScroll.getHorizontalScrollBar().setValue(0);
         onlineStrip.revalidate();
         onlineScroll.getParent().revalidate();
@@ -310,7 +323,22 @@ public final class ConversationListPanel extends JPanel {
         }
     }
 
+    void bindSearch(com.javachat.user.mock.MockChatStore store, GlobalMessageSearch.History history,
+                    Consumer<GlobalMessageSearch.Hit> open) {
+        global = new GlobalSearchResults(hit -> {
+            search.setText("");
+            open.accept(hit);
+        });
+        global.bind(store, history);
+        if (searching()) refresh();
+    }
+
+    private boolean searching() {
+        return global != null && !search.getText().isBlank();
+    }
+
     public boolean selectConversation(long conversationId) {
+        if (searching()) search.setText("");
         boolean visible = false;
         for (int i = 0; i < model.size(); i++) {
             if (model.get(i).conversation().id() == conversationId) {
@@ -342,10 +370,6 @@ public final class ConversationListPanel extends JPanel {
         createGroupListener = listener == null ? () -> { } : listener;
     }
 
-    public void setManageGroupListener(Runnable listener) {
-        manageGroupListener = listener == null ? () -> { } : listener;
-    }
-
     public void clearSelection() {
         list.clearSelection();
     }
@@ -358,23 +382,12 @@ public final class ConversationListPanel extends JPanel {
 
     public void setConversations(List<ConversationSummary> conversations) {
         long selectedId = list.getSelectedValue() == null ? -1 : list.getSelectedValue().conversation().id();
-        updatingConversations = true;
-        try {
-            all.clear();
-            if (conversations != null) {
-                all.addAll(conversations.stream().filter(item -> item != null && item.conversation() != null).toList());
-            }
-            all.sort(Comparator.comparing(ConversationListPanel::activity, Comparator.nullsLast(Comparator.reverseOrder())));
-            refresh();
-            for (int i = 0; i < model.size(); i++) {
-                if (model.get(i).conversation().id() == selectedId) {
-                    list.setSelectedIndex(i);
-                    break;
-                }
-            }
-        } finally {
-            updatingConversations = false;
+        all.clear();
+        if (conversations != null) {
+            all.addAll(conversations.stream().filter(item -> item != null && item.conversation() != null).toList());
         }
+        all.sort(Comparator.comparing(ConversationListPanel::activity, Comparator.nullsLast(Comparator.reverseOrder())));
+        refresh();
         if (list.getSelectedValue() != null) selectionListener.accept(list.getSelectedValue());
         else if (selectedId >= 0 && all.stream().noneMatch(item -> item.conversation().id() == selectedId))
             selectionListener.accept(null);
@@ -387,17 +400,41 @@ public final class ConversationListPanel extends JPanel {
     }
 
     private void refresh() {
-        String query = search.getText().strip().toLowerCase(Locale.ROOT);
-        model.clear();
-        renderer.hoverIndex = -1;
-        for (ConversationSummary item : all) {
-            if (unreadOnly && item.unreadCount() <= 0) continue;
-            if (title(item).toLowerCase(Locale.ROOT).contains(query)
-                    || preview(item).toLowerCase(Locale.ROOT).contains(query)) model.addElement(item);
+        boolean searching = searching();
+        clearSearch.setVisible(!search.getText().isEmpty());
+        onlineScroll.setVisible(!searching && onlineStrip.getComponentCount() > 0);
+        recent.setVisible(!searching);
+        String query = global == null ? search.getText().strip().toLowerCase(Locale.ROOT) : "";
+        long selected = list.getSelectedValue() == null ? -1 : list.getSelectedValue().conversation().id();
+        updatingConversations = true;
+        try {
+            model.clear();
+            renderer.hoverIndex = -1;
+            for (ConversationSummary item : all) {
+                if (unreadOnly && item.unreadCount() <= 0) continue;
+                if (query.isEmpty() || title(item).toLowerCase(Locale.ROOT).contains(query)
+                        || preview(item).toLowerCase(Locale.ROOT).contains(query)) {
+                    model.addElement(item);
+                    if (item.conversation().id() == selected) list.setSelectedIndex(model.size() - 1);
+                }
+            }
+        } finally {
+            updatingConversations = false;
         }
         allButton.setActive(!unreadOnly);
         unreadButton.setActive(unreadOnly);
         if (unreadItem != null) unreadItem.setChecked(unreadOnly);
+        if (searching) {
+            if (global.getParent() != center) {
+                center.removeAll();
+                center.add(global, BorderLayout.CENTER);
+            }
+            global.search(search.getText(), java.util.Collections.list(model.elements()));
+            center.revalidate();
+            center.repaint();
+            return;
+        }
+        if (global != null) global.search("", List.of());
         center.removeAll();
         if (model.isEmpty()) {
             empty.setText(all.isEmpty() ? "Chưa có hội thoại"
@@ -456,7 +493,7 @@ public final class ConversationListPanel extends JPanel {
     }
 
     /** Slim, rounded, track-less vertical scrollbar. */
-    private static void thinScroll(JScrollPane pane) {
+    static void thinScroll(JScrollPane pane) {
         pane.setBorder(null);
         pane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         JScrollBar bar = pane.getVerticalScrollBar();
@@ -604,6 +641,13 @@ public final class ConversationListPanel extends JPanel {
     // ------------------------------------------------------------------
 
     /** Compact initials avatar shared with the chat header. */
+    static JPanel avatar(ConversationSummary item, int size) {
+        boolean group = item.conversation().type() == ConversationType.GROUP;
+        if (item.avatarUrl() != null && !item.avatarUrl().isBlank())
+            return new ChatPanel.SenderAvatar(title(item), item.avatarUrl(), size);
+        return new Avatar(title(item), group, size);
+    }
+
     static final class Avatar extends JPanel {
         private final String initials;
         private final boolean group;
@@ -700,7 +744,7 @@ public final class ConversationListPanel extends JPanel {
             snippet.setText(clip(preview(item), 29));
             timestamp.setText(time(item));
             avatarSlot.removeAll();
-            avatarSlot.add(new Avatar(title, item.conversation().type() == ConversationType.GROUP, 40),
+            avatarSlot.add(avatar(item, 40),
                     BorderLayout.CENTER);
             int unread = Math.max(0, item.unreadCount());
             badge.setText(unread > 99 ? "99+" : Integer.toString(unread));

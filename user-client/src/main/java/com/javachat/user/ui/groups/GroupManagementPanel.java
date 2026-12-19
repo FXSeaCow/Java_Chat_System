@@ -1,263 +1,200 @@
 package com.javachat.user.ui.groups;
 
-import com.javachat.shared.dto.GroupDtos.GroupUpdateRequest;
-import com.javachat.shared.dto.GroupDtos.MemberAddRequest;
-import com.javachat.shared.dto.GroupDtos.MemberRemoveRequest;
-import com.javachat.shared.dto.GroupDtos.MemberRoleUpdateRequest;
-import com.javachat.shared.model.ConversationMember;
-import com.javachat.shared.model.GroupDetails;
-import com.javachat.shared.model.MemberRole;
-import com.javachat.shared.model.User;
+import com.javachat.shared.dto.GroupDtos.*;
+import com.javachat.shared.model.*;
+import com.javachat.user.ui.chat.ChatPanel;
 
 import javax.swing.*;
 import java.awt.*;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
 import java.util.function.Consumer;
 
-/** Group settings and member administration screen for JC-35. */
+import static com.javachat.user.ui.groups.GroupUi.*;
+
+/** Information drawer for the active group only. */
 public final class GroupManagementPanel extends JPanel {
-    private final JComboBox<GroupDetails> groups = new JComboBox<>();
-    private final GroupUi.Field name = new GroupUi.Field("Tên nhóm");
-    private final JTextArea description = new JTextArea(2, 20);
-    private final JPanel memberList = new JPanel();
-    private final JLabel membersTitle = GroupUi.section("Thành viên");
-    private final JComboBox<User> candidates = new JComboBox<>();
-    private final Map<Long, User> users = new LinkedHashMap<>();
+    private final Column body = new Column();
+    private final JScrollPane scroll = new JScrollPane(body);
+    private final Map<Long, User> users = new HashMap<>();
     private List<User> friends = List.of();
     private List<ConversationMember> members = List.of();
+    private GroupDetails group;
     private long currentUserId;
-    private Consumer<Long> groupSelectedListener = ignored -> { };
-    private Consumer<GroupUpdateRequest> updateListener = ignored -> { };
-    private Consumer<MemberRemoveRequest> removeListener = ignored -> { };
-    private Consumer<MemberRoleUpdateRequest> roleListener = ignored -> { };
-    private Consumer<MemberAddRequest> addListener = ignored -> { };
+    private Runnable close = () -> {};
+    private Consumer<GroupUpdateRequest> update = ignored -> {};
+    private Consumer<MemberRemoveRequest> removeMember = ignored -> {};
+    private Consumer<MemberRoleUpdateRequest> role = ignored -> {};
+    private Consumer<MemberAddRequest> addMember = ignored -> {};
+    private Consumer<NicknameRequest> nickname = ignored -> {};
 
     public GroupManagementPanel() {
         super(new BorderLayout());
-        setBackground(GroupUi.PAGE);
-        setBorder(BorderFactory.createEmptyBorder(24, 28, 24, 28));
-
-        GroupUi.Round card = new GroupUi.Round(new BorderLayout(0, 18), 28, GroupUi.CARD, GroupUi.BORDER);
-        card.setBorder(BorderFactory.createEmptyBorder(26, 30, 26, 30));
-
-        // header + group picker
-        JPanel header = new JPanel();
-        header.setOpaque(false);
-        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
-        header.add(GroupUi.title("Quản lý nhóm chat"));
-        GroupUi.gap(header, 6);
-        header.add(GroupUi.hint("Chỉnh sửa thông tin nhóm và quản lý thành viên."));
-        GroupUi.gap(header, 16);
-        GroupUi.Round groupBox = GroupUi.comboBox(groups,
-                value -> value instanceof GroupDetails details ? details.name() : "Chọn nhóm");
-        groupBox.setMaximumSize(new Dimension(Integer.MAX_VALUE, 46));
-        header.add(GroupUi.left(groupBox));
-        groups.addActionListener(event -> selectGroup());
-        card.add(header, BorderLayout.NORTH);
-
-        // scrolling body
-        GroupUi.Column body = new GroupUi.Column();
-        body.add(GroupUi.section("Thông tin nhóm"));
-        GroupUi.gap(body, 8);
-        name.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
-        body.add(GroupUi.left(name));
-        GroupUi.gap(body, 12);
-        body.add(GroupUi.section("Mô tả"));
-        GroupUi.gap(body, 8);
-        body.add(GroupUi.areaBox(description, 76));
-        GroupUi.gap(body, 14);
-        GroupUi.Btn save = new GroupUi.Btn("Lưu thay đổi", GroupUi.Kind.PRIMARY);
-        save.addActionListener(event -> save());
-        body.add(GroupUi.left(save));
-        GroupUi.gap(body, 22);
-        body.add(GroupUi.divider());
-        GroupUi.gap(body, 20);
-
-        body.add(membersTitle);
-        GroupUi.gap(body, 10);
-        JPanel addRow = new JPanel(new BorderLayout(10, 0));
-        addRow.setOpaque(false);
-        GroupUi.Round candidateBox = GroupUi.comboBox(candidates,
-                value -> value instanceof User user ? GroupUi.display(user) : "");
-        GroupUi.Btn addMember = new GroupUi.Btn("Thêm thành viên", GroupUi.Kind.SOFT);
-        addMember.addActionListener(event -> addSelectedMember());
-        addRow.add(candidateBox, BorderLayout.CENTER);
-        addRow.add(addMember, BorderLayout.EAST);
-        addRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 46));
-        body.add(GroupUi.left(addRow));
-        GroupUi.gap(body, 12);
-
-        memberList.setOpaque(false);
-        memberList.setLayout(new BoxLayout(memberList, BoxLayout.Y_AXIS));
-        body.add(GroupUi.left(memberList));
-
-        JScrollPane scroll = new JScrollPane(body);
-        GroupUi.thinScroll(scroll);
-        card.add(scroll, BorderLayout.CENTER);
-        add(card, BorderLayout.CENTER);
-        rebuildMembers();
+        setPreferredSize(new Dimension(306, 0));
+        setBackground(CARD);
+        setBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, BORDER));
+        JPanel header = row();
+        header.setBorder(BorderFactory.createEmptyBorder(12, 16, 8, 12));
+        header.add(section("Thông tin nhóm"));
+        JButton dismiss = button("×", () -> close.run());
+        dismiss.setFont(font(Font.BOLD, 19));
+        dismiss.setToolTipText("Đóng thông tin nhóm");
+        header.add(dismiss, BorderLayout.EAST);
+        add(header, BorderLayout.NORTH);
+        body.setBorder(BorderFactory.createEmptyBorder(8, 15, 18, 15));
+        thinScroll(scroll);
+        add(scroll);
     }
 
-    public void setGroups(List<GroupDetails> values) {
-        GroupDetails selected = (GroupDetails) groups.getSelectedItem();
-        groups.removeAllItems();
-        if (values != null) values.forEach(groups::addItem);
-        if (selected != null && values != null) values.stream()
-                .filter(group -> group.conversationId() == selected.conversationId()).findFirst()
-                .ifPresent(groups::setSelectedItem);
-    }
-    public void setCurrentUserId(long userId) { currentUserId = userId; }
-    public void setFriends(List<User> values) {
-        friends = List.copyOf(values);
-        refreshCandidates();
-    }
+    public void setCloseListener(Runnable listener) { close = listener; }
+    public void setUpdateListener(Consumer<GroupUpdateRequest> listener) { update = listener; }
+    public void setRemoveListener(Consumer<MemberRemoveRequest> listener) { removeMember = listener; }
+    public void setRoleListener(Consumer<MemberRoleUpdateRequest> listener) { role = listener; }
+    public void setAddListener(Consumer<MemberAddRequest> listener) { addMember = listener; }
+    public void setNicknameListener(Consumer<NicknameRequest> listener) { nickname = listener; }
+    public void setCurrentUserId(long id) { currentUserId = id; }
+    public void setFriends(List<User> values) { friends = List.copyOf(values); }
     public void setUsers(List<User> values) {
         users.clear();
-        if (values != null) values.forEach(user -> users.put(user.id(), user));
-        rebuildMembers();
+        values.forEach(user -> users.put(user.id(), user));
+    }
+    public void setGroup(GroupDetails value) {
+        if (group == null || value == null || group.conversationId() != value.conversationId())
+            scroll.getVerticalScrollBar().setValue(0);
+        group = value;
+        rebuild();
     }
     public void setMembers(List<ConversationMember> values) {
-        members = values == null ? List.of() : List.copyOf(values);
-        rebuildMembers();
-    }
-    public void setGroupSelectedListener(Consumer<Long> listener) { groupSelectedListener = safe(listener); }
-    public void setUpdateListener(Consumer<GroupUpdateRequest> listener) { updateListener = safe(listener); }
-    public void setRemoveListener(Consumer<MemberRemoveRequest> listener) { removeListener = safe(listener); }
-    public void setRoleListener(Consumer<MemberRoleUpdateRequest> listener) { roleListener = safe(listener); }
-    public void setAddListener(Consumer<MemberAddRequest> listener) { addListener = safe(listener); }
-    private static <T> Consumer<T> safe(Consumer<T> listener) { return listener == null ? ignored -> { } : listener; }
-
-    private void selectGroup() {
-        GroupDetails details = (GroupDetails) groups.getSelectedItem();
-        if (details == null) { name.setText(""); description.setText(""); setMembers(List.of()); return; }
-        name.setText(details.name());
-        description.setText(details.description() == null ? "" : details.description());
-        groupSelectedListener.accept(details.conversationId());
+        members = List.copyOf(values);
+        if (getParent() != null) rebuild();
     }
 
-    private void save() {
-        GroupDetails details = (GroupDetails) groups.getSelectedItem();
-        if (details == null || name.getText().isBlank()) return;
-        updateListener.accept(new GroupUpdateRequest(details.conversationId(), name.getText().strip(),
-                description.getText().strip(), details.avatarUrl()));
+    private static JPanel row() {
+        JPanel line = new JPanel(new BorderLayout(9, 0));
+        line.setOpaque(false);
+        return line;
     }
 
-    private void addSelectedMember() {
-        GroupDetails details = (GroupDetails) groups.getSelectedItem();
-        User user = (User) candidates.getSelectedItem();
-        if (details != null && user != null && members.stream().noneMatch(member -> member.userId() == user.id()))
-            addListener.accept(new MemberAddRequest(details.conversationId(), user.id()));
+    private static JButton button(String label, Runnable action) {
+        JButton b = new Btn(label, Kind.SOFT);
+        b.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
+        b.addActionListener(e -> action.run());
+        return b;
     }
 
-    /** Only users who are not in the group yet can be added. */
-    private void refreshCandidates() {
-        candidates.removeAllItems();
-        if (!canManageMembers()) return;
-        for (User user : friends) {
-            if (members.stream().noneMatch(member -> member.userId() == user.id())) candidates.addItem(user);
+    private void line(JComponent component, int height) {
+        component.setMaximumSize(new Dimension(Integer.MAX_VALUE, height));
+        component.setPreferredSize(new Dimension(240, height));
+        component.setMinimumSize(new Dimension(0, height));
+        body.add(left(component));
+        gap(body, 6);
+    }
+
+    private void rebuild() {
+        body.removeAll();
+        GroupDetails g = group;
+        if (g == null) return;
+        var active = members.stream().filter(m -> m.conversationId() == g.conversationId()
+                && m.leftAt() == null).toList();
+        var me = active.stream().filter(m -> m.userId() == currentUserId).findFirst().orElse(null);
+        boolean owner = me != null && me.role() == MemberRole.OWNER && g.ownerId() == currentUserId;
+        boolean manage = owner || me != null && me.role() == MemberRole.ADMIN;
+        JPanel photo = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
+        photo.setOpaque(false);
+        photo.add(new ChatPanel.SenderAvatar(g.name(), g.avatarUrl(), 76));
+        line(photo, 76);
+        JLabel name = new JLabel(g.name(), SwingConstants.CENTER);
+        name.setFont(font(Font.BOLD, 19));
+        name.setForeground(INK);
+        name.setToolTipText(g.name());
+        line(name, 28);
+        if (me != null) {
+            line(button("Đổi tên nhóm", () -> GroupEditDialog.show(this, g, GroupEditDialog.Mode.NAME, update)), 36);
+            line(button("Đổi ảnh nhóm", () -> GroupEditDialog.show(this, g, GroupEditDialog.Mode.PHOTO, update)), 36);
         }
-    }
-
-    private boolean canManageMembers() {
-        return members.stream().anyMatch(member -> member.userId() == currentUserId
-                && member.role() != MemberRole.MEMBER);
-    }
-
-    private void rebuildMembers() {
-        memberList.removeAll();
-        refreshCandidates();
-        membersTitle.setText("Thành viên (" + members.size() + ")");
-        if (members.isEmpty()) {
-            JLabel empty = new JLabel(groups.getSelectedItem() == null
-                    ? "Chọn một nhóm để xem thành viên." : "Nhóm chưa có thành viên.");
-            empty.setFont(GroupUi.font(Font.PLAIN, 13));
-            empty.setForeground(GroupUi.MUTED);
-            empty.setAlignmentX(LEFT_ALIGNMENT);
-            memberList.add(empty);
+        gap(body, 10);
+        body.add(divider());
+        gap(body, 14);
+        line(section("Thành viên (" + active.size() + ")"), 24);
+        if (manage) line(button("+  Thêm thành viên", () -> invite(g, active)), 36);
+        if (me != null && !owner) {
+            var leave = new Btn("Rời nhóm", Kind.DANGER);
+            leave.addActionListener(e -> LeaveGroupDialog.show(this, g.name(), silent ->
+                    removeMember.accept(new MemberRemoveRequest(g.conversationId(), me.userId(), silent))));
+            line(leave, 38);
+        } else if (owner) {
+            line(hint("Chuyển quyền trước khi rời nhóm."), 22);
         }
-        for (ConversationMember member : members) {
-            JComponent row = memberRow(member);
-            row.setAlignmentX(LEFT_ALIGNMENT);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
-            memberList.add(row);
-            memberList.add(Box.createVerticalStrut(8));
-        }
-        memberList.revalidate();
-        memberList.repaint();
+        for (var member : active) line(memberRow(member, owner, manage, me != null), 54);
+        body.revalidate();
+        body.repaint();
     }
 
-    private JComponent memberRow(ConversationMember member) {
-        User user = users.get(member.userId());
-        String display = user == null ? "Người dùng " + member.userId() : GroupUi.display(user);
-        String sub = user == null ? "ID " + member.userId() : "@" + user.username() + "  ·  ID " + member.userId();
-
-        GroupUi.Round row = new GroupUi.Round(new BorderLayout(12, 0), 18, GroupUi.ROW, GroupUi.BORDER);
-        row.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
-
-        JLabel nameLabel = new JLabel(display);
-        nameLabel.setFont(GroupUi.font(Font.BOLD, 14));
-        nameLabel.setForeground(GroupUi.INK);
-        JLabel subLabel = new JLabel(sub);
-        subLabel.setFont(GroupUi.font(Font.PLAIN, 12));
-        subLabel.setForeground(GroupUi.MUTED);
-        JPanel text = new JPanel();
-        text.setOpaque(false);
-        text.setLayout(new BoxLayout(text, BoxLayout.Y_AXIS));
-        text.add(Box.createVerticalGlue());
-        text.add(nameLabel);
-        text.add(Box.createVerticalStrut(2));
-        text.add(subLabel);
-        text.add(Box.createVerticalGlue());
-
-        row.add(new GroupUi.Avatar(display, 40), BorderLayout.WEST);
-        row.add(text, BorderLayout.CENTER);
-
-        JPanel actions = new JPanel(new GridBagLayout());
-        actions.setOpaque(false);
-        GridBagConstraints gc = new GridBagConstraints();
-        gc.insets = new Insets(0, 8, 0, 0);
-        if (member.role() == MemberRole.OWNER) {
-            actions.add(GroupUi.badge(roleLabel(MemberRole.OWNER)), gc);
-        } else if (member.userId() == currentUserId) {
-            actions.add(GroupUi.badge(roleLabel(member.role())), gc);
-            GroupUi.Btn leave = new GroupUi.Btn("Rời nhóm", GroupUi.Kind.DANGER);
-            leave.addActionListener(event -> GroupUi.confirm(this, "Rời nhóm", "Bạn muốn rời nhóm chat này?",
-                    "Rời nhóm", () -> removeListener.accept(
-                            new MemberRemoveRequest(member.conversationId(), currentUserId))));
-            actions.add(leave, gc);
-        } else if (canManageMembers()) {
-            JComboBox<MemberRole> role = new JComboBox<>(new MemberRole[] {MemberRole.MEMBER, MemberRole.ADMIN});
-            role.setPrototypeDisplayValue(MemberRole.ADMIN);
-            GroupUi.Round roleBox = GroupUi.comboBox(role,
-                    value -> value instanceof MemberRole r ? roleLabel(r) : "");
-            role.setSelectedItem(member.role());
-            role.setEnabled(members.stream().anyMatch(item -> item.userId() == currentUserId
-                    && item.role() == MemberRole.OWNER));
-            role.addActionListener(event -> {
-                MemberRole selected = (MemberRole) role.getSelectedItem();
-                if (selected != member.role())
-                    roleListener.accept(new MemberRoleUpdateRequest(member.conversationId(), member.userId(), selected));
-            });
-            GroupUi.Btn remove = new GroupUi.Btn("Xóa", GroupUi.Kind.DANGER);
-            remove.addActionListener(event -> GroupUi.confirm(this, "Xóa thành viên", "Xóa " + display + " khỏi nhóm?",
-                    "Xóa thành viên", () -> removeListener.accept(
-                            new MemberRemoveRequest(member.conversationId(), member.userId()))));
-            actions.add(roleBox, gc);
-            actions.add(remove, gc);
-        } else {
-            actions.add(GroupUi.badge(roleLabel(member.role())), gc);
-        }
-        row.add(actions, BorderLayout.EAST);
-        return row;
-    }
-
-    private static String roleLabel(MemberRole role) {
-        return switch (role) {
-            case OWNER -> "Chủ nhóm";
+    private JPanel memberRow(ConversationMember m, boolean owner, boolean manage, boolean active) {
+        JPanel panel = row();
+        User user = users.get(m.userId());
+        String real = user == null ? "Thành viên #" + m.userId() : display(user);
+        String label = m.nickname() == null ? real : m.nickname();
+        JPanel avatar = new JPanel(new GridBagLayout());
+        avatar.setOpaque(false);
+        avatar.add(new ChatPanel.SenderAvatar(real, user == null ? null : user.avatarUrl(), 36));
+        panel.add(avatar, BorderLayout.WEST);
+        JPanel labels = new JPanel(new GridLayout(2, 1));
+        labels.setOpaque(false);
+        JLabel name = section(label + (currentUserId == m.userId() ? " (Bạn)" : ""));
+        name.setToolTipText(real);
+        labels.add(name);
+        String badge = switch (m.role()) {
+            case OWNER -> "Trưởng nhóm";
             case ADMIN -> "Quản trị viên";
             default -> "Thành viên";
         };
+        labels.add(hint(m.nickname() == null ? badge : badge + " · " + real));
+        panel.add(labels);
+        if (active) {
+            JPopupMenu menu = memberMenu(m, real, owner, manage);
+            JButton more = button("•••", () -> {});
+            more.setToolTipText("Tùy chọn của " + real);
+            more.addActionListener(e -> menu.show(more, more.getWidth() - menu.getPreferredSize().width, more.getHeight()));
+            panel.add(more, BorderLayout.EAST);
+        }
+        return panel;
+    }
+
+    JPopupMenu memberMenu(ConversationMember m, String real, boolean owner, boolean manage) {
+        JPopupMenu menu = new JPopupMenu();
+        long id = m.conversationId(), target = m.userId();
+        menu.add("Chỉnh sửa biệt danh").addActionListener(e -> {
+            User user = users.get(target);
+            NicknameDialog.show(this, real, user == null ? null : user.avatarUrl(), m.nickname(),
+                    value -> nickname.accept(new NicknameRequest(id, target, value)));
+        });
+        if (m.role() == MemberRole.OWNER || target == currentUserId) return menu;
+        if (owner) {
+            boolean admin = m.role() == MemberRole.ADMIN;
+            menu.add(admin ? "Gỡ quyền quản trị viên" : "Đặt làm quản trị viên").addActionListener(e ->
+                    role.accept(new MemberRoleUpdateRequest(id, target, admin ? MemberRole.MEMBER : MemberRole.ADMIN)));
+            menu.add("Chuyển quyền trưởng nhóm").addActionListener(e -> confirm(this, "Chuyển quyền trưởng nhóm",
+                    "Chuyển quyền cho " + real + "? Bạn sẽ trở thành thành viên thường.", "Chuyển quyền",
+                    () -> role.accept(new MemberRoleUpdateRequest(id, target, MemberRole.OWNER))));
+        }
+        if (manage) menu.add("Xóa khỏi nhóm").addActionListener(e -> confirm(this, "Xóa thành viên",
+                "Xóa " + real + " khỏi nhóm?", "Xóa thành viên", () -> removeMember.accept(new MemberRemoveRequest(id, target))));
+        return menu;
+    }
+
+    private void invite(GroupDetails g, List<ConversationMember> active) {
+        var choices = friends.stream().filter(f -> active.stream().noneMatch(m -> m.userId() == f.id())).toList();
+        if (choices.isEmpty()) { warn("Không còn bạn bè nào để thêm vào nhóm."); return; }
+        JComboBox<User> box = new JComboBox<>(choices.toArray(User[]::new));
+        var picker = comboBox(box, v -> v instanceof User user ? display(user) : "");
+        if (JOptionPane.showConfirmDialog(this, picker, "Thêm thành viên", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION && box.getSelectedItem() instanceof User selected)
+            addMember.accept(new MemberAddRequest(g.conversationId(), selected.id()));
+    }
+
+    private void warn(String text) {
+        JOptionPane.showMessageDialog(this, text, "Thông tin nhóm", JOptionPane.WARNING_MESSAGE);
     }
 }

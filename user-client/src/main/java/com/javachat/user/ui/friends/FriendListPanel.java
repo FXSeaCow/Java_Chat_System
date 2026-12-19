@@ -34,7 +34,9 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -46,6 +48,7 @@ public final class FriendListPanel extends JPanel {
     private static final Color BLUE = ChatTheme.TEAL;
     private static final Color CANVAS = ChatTheme.CREAM;
 
+    private Set<Long> onlineIds = Set.of();
     private final List<User> friends = new ArrayList<>();
     private final List<User> blockedUsers = new ArrayList<>();
     private final DefaultListModel<User> model = new DefaultListModel<>();
@@ -105,7 +108,7 @@ public final class FriendListPanel extends JPanel {
         listTools.setOpaque(false);
         listTools.setAlignmentX(LEFT_ALIGNMENT);
         listTools.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
-        listTools.add(count, BorderLayout.WEST);
+        listTools.add(count, BorderLayout.CENTER);
         JPanel headerActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         headerActions.setOpaque(false);
         findPeopleButton.addActionListener(event -> findPeople.run());
@@ -184,6 +187,7 @@ public final class FriendListPanel extends JPanel {
     public void setFriendList(FriendListResponse response) {
         friends.clear();
         blockedUsers.clear();
+        onlineIds = response == null ? Set.of() : Set.copyOf(response.onlineFriendIds());
         if (response != null) {
             friends.addAll(response.friends().stream().filter(java.util.Objects::nonNull).toList());
             blockedUsers.addAll(response.blockedUsers().stream().filter(java.util.Objects::nonNull).toList());
@@ -191,6 +195,24 @@ public final class FriendListPanel extends JPanel {
         friends.sort(Comparator.comparing(user -> normalized(name(user))));
         blockedUsers.sort(Comparator.comparing(user -> normalized(name(user))));
         refresh();
+    }
+
+    /** Presence changes must not rebuild the list or reset the current selection. */
+    public void setOnlineUserIds(Collection<Long> ids) {
+        Set<Long> next = ids == null ? Set.of() : Set.copyOf(ids);
+        if (onlineIds.equals(next)) return;
+        onlineIds = next;
+        updateCount();
+        list.repaint();
+    }
+
+    private void updateCount() {
+        if (blockedMode) {
+            count.setText(blockedUsers.size() + " tài khoản đã chặn");
+            return;
+        }
+        long online = friends.stream().filter(user -> onlineIds.contains(user.id())).count();
+        count.setText(friends.size() + " người bạn  ·  " + online + " đang online");
     }
 
     public void setFriends(List<User> users) {
@@ -274,8 +296,7 @@ public final class FriendListPanel extends JPanel {
         for (int i = 0; i < model.size(); i++) {
             if (model.get(i).id() == selectedId) list.setSelectedIndex(i);
         }
-        count.setText(blockedMode ? blockedUsers.size() + " tài khoản đã chặn"
-                : friends.size() + " người bạn");
+        updateCount();
         blockedToggle.setText(blockedMode ? "Quay lại bạn bè" : "Đã chặn (" + blockedUsers.size() + ")");
         remove.setVisible(!blockedMode);
         block.setVisible(!blockedMode);
@@ -316,7 +337,36 @@ public final class FriendListPanel extends JPanel {
                 .toLowerCase(Locale.ROOT);
     }
 
-    private static final class FriendRenderer extends JPanel implements ListCellRenderer<User> {
+    private static final class PresenceBadge extends JLabel {
+        private boolean online;
+
+        PresenceBadge() {
+            setFont(new Font(Font.SANS_SERIF, Font.BOLD, 12));
+            setHorizontalAlignment(SwingConstants.CENTER);
+            setBorder(BorderFactory.createEmptyBorder(6, 24, 6, 10));
+            setPreferredSize(new Dimension(90, 28));
+        }
+
+        void setOnline(boolean value) {
+            online = value;
+            setText(online ? "Online" : "Offline");
+            setForeground(online ? new Color(16, 113, 79) : new Color(85, 102, 111));
+        }
+
+        @Override protected void paintComponent(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(online ? new Color(222, 246, 234) : new Color(235, 239, 241));
+            g.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
+            g.setColor(online ? new Color(25, 164, 103) : new Color(132, 148, 158));
+            g.fillOval(12, (getHeight() - 8) / 2, 8, 8);
+            g.dispose();
+            super.paintComponent(graphics);
+        }
+    }
+
+    private final class FriendRenderer extends JPanel implements ListCellRenderer<User> {
+        private final PresenceBadge presence = new PresenceBadge();
         private final JLabel avatar = new JLabel("", SwingConstants.CENTER);
         private final JLabel name = new JLabel();
         private final JLabel username = new JLabel();
@@ -341,14 +391,22 @@ public final class FriendListPanel extends JPanel {
             labels.add(name, BorderLayout.NORTH);
             labels.add(username, BorderLayout.CENTER);
             add(labels, BorderLayout.CENTER);
+            JPanel badgeSlot = new JPanel(new java.awt.GridBagLayout());
+            badgeSlot.setOpaque(false);
+            badgeSlot.add(presence);
+            add(badgeSlot, BorderLayout.EAST);
         }
 
         @Override
         public Component getListCellRendererComponent(JList<? extends User> source, User user,
                 int index, boolean isSelected, boolean focused) {
             selected = isSelected;
+            presence.setVisible(!blockedMode);
+            presence.setOnline(onlineIds.contains(user.id()));
             String displayName = name(user);
-            avatar.setText(displayName.substring(0, 1).toUpperCase(Locale.ROOT));
+            avatar.setIcon(com.javachat.user.ui.groups.AvatarPhoto.icon(user.avatarUrl(), 42));
+            avatar.setOpaque(avatar.getIcon() == null);
+            avatar.setText(avatar.getIcon() != null ? "" : displayName.substring(0, 1).toUpperCase(Locale.ROOT));
             name.setText(displayName);
             username.setText(user.username() == null ? "" : "@" + user.username());
             return this;

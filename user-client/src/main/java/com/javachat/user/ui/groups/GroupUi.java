@@ -256,29 +256,6 @@ final class GroupUi {
         }
     }
 
-    /** Wraps a text area in a rounded mint box with a focus outline. */
-    static Round areaBox(JTextArea area, int height) {
-        area.setLineWrap(true);
-        area.setWrapStyleWord(true);
-        area.setOpaque(false);
-        area.setFont(font(Font.PLAIN, 14));
-        area.setForeground(INK);
-        area.setCaretColor(INK);
-        area.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
-        JScrollPane scroll = new JScrollPane(area);
-        thinScroll(scroll);
-        Round box = new Round(new BorderLayout(), 14, SOFT, null);
-        box.add(scroll, BorderLayout.CENTER);
-        box.setPreferredSize(new Dimension(300, height));
-        box.setMaximumSize(new Dimension(Integer.MAX_VALUE, height));
-        box.setAlignmentX(Component.LEFT_ALIGNMENT);
-        area.addFocusListener(new FocusAdapter() {
-            @Override public void focusGained(FocusEvent e) { box.setLine(TEAL); }
-            @Override public void focusLost(FocusEvent e) { box.setLine(null); }
-        });
-        return box;
-    }
-
     // ---------- combo box ----------
 
     static final class Cell extends DefaultListCellRenderer {

@@ -257,7 +257,7 @@ final class HistorySearchPanel extends JPanel {
         return text.length() > limit ? text.substring(0, limit - 1) + "…" : text;
     }
 
-    private static String fold(String text) {
+    static String fold(String text) {
         return Normalizer.normalize(text, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "")
                 .replace('đ', 'd').replace('Đ', 'D')

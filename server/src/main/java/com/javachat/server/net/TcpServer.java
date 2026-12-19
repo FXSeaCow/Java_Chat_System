@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Map;
+import com.javachat.server.database.ChatRepository;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -95,6 +96,18 @@ public final class TcpServer implements AutoCloseable {
                     session.close();
                 }
             }
+        }
+    }
+
+    public void publishMemberRemoval(long conversationId, long memberId, boolean voluntary, boolean silent,
+                                     ChatRepository.MembershipChange change) {
+        if (voluntary && silent) {
+            // Refresh membership without sending a departure notification.
+            publishEvent(MessageType.GROUP_UPDATED_EVENT, Map.of("conversationId", conversationId), change.recipients());
+        } else {
+            publishEvent(MessageType.GROUP_MEMBER_REMOVED_EVENT,
+                    Map.of("conversationId", conversationId, "userId", memberId,
+                            "groupName", change.groupName(), "voluntary", voluntary), change.recipients());
         }
     }
 

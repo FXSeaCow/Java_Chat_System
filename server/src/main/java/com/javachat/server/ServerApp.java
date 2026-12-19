@@ -478,19 +478,26 @@ public class ServerApp implements DisposableBean {
                             Map.of("conversationId", group.id()), recipients);
                     respond(response, 200, Map.of("id", group.id()));
                 }
-                case "/api/groups/update" -> {
-                    repository.updateGroup(number(body, "conversationId"),
-                            string(body, "name"), string(body, "description"));
+                case "/api/groups/update", "/api/groups/avatar", "/api/groups/nickname", "/api/groups/role" -> {
+                    long id = number(body, "conversationId");
+                    var recipients = switch (path) {
+                        case "/api/groups/avatar" -> repository.updateGroup(id, null, null, string(body, "avatarUrl"));
+                        case "/api/groups/nickname" -> repository.setNickname(id, number(body, "userId"), string(body, "nickname"));
+                        case "/api/groups/role" -> repository.changeGroupRole(id, number(body, "userId"), string(body, "role"));
+                        default -> repository.updateGroup(id, string(body, "name"),
+                                body.containsKey("description") ? string(body, "description") : null, null);
+                    };
+                    if (TCP_SERVER != null) TCP_SERVER.publish(MessageType.GROUP_UPDATED_EVENT,
+                            Map.of("conversationId", id), recipients);
                     respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/groups/remove-member" -> {
                     long conversationId = number(body, "conversationId");
                     long memberId = number(body, "userId");
-                    var change = repository.removeGroupMember(conversationId, memberId, keyRotation(body));
-                    if (TCP_SERVER != null) TCP_SERVER.publish(MessageType.GROUP_MEMBER_REMOVED_EVENT,
-                            Map.of("conversationId", conversationId, "userId", memberId,
-                                    "groupName", change.groupName(), "voluntary", memberId == userId),
-                            change.recipients());
+                    boolean silent = Boolean.TRUE.equals(body.get("silent"));
+                    var change = repository.removeGroupMember(conversationId, memberId, keyRotation(body), silent);
+                    if (TCP_SERVER != null) TCP_SERVER.publishMemberRemoval(conversationId, memberId,
+                            memberId == userId, silent, change);
                     respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/groups/add-member" -> {
@@ -500,11 +507,6 @@ public class ServerApp implements DisposableBean {
                     if (TCP_SERVER != null) TCP_SERVER.publish(MessageType.GROUP_MEMBER_ADDED_EVENT,
                             Map.of("conversationId", conversationId, "userId", memberId,
                                     "groupName", change.groupName()), change.recipients());
-                    respond(response, 200, Map.of("ok", true));
-                }
-                case "/api/groups/role" -> {
-                    repository.changeGroupRole(number(body, "conversationId"), number(body, "userId"),
-                            string(body, "role"));
                     respond(response, 200, Map.of("ok", true));
                 }
                 default -> respond(response, 404, Map.of("error", "Unknown API endpoint"));

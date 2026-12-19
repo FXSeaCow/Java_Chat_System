@@ -43,11 +43,16 @@ public final class GroupDtos {
     public record MemberAddRequest(long conversationId, long userId) {
     }
 
-    public record MemberRemoveRequest(long conversationId, long userId) {
+    public record MemberRemoveRequest(long conversationId, long userId, boolean silent) {
+        public MemberRemoveRequest(long conversationId, long userId) {
+            this(conversationId, userId, false);
+        }
     }
 
     public record MemberRoleUpdateRequest(long conversationId, long userId, MemberRole role) {
     }
+
+    public record NicknameRequest(long conversationId, long userId, String nickname) { }
 
     public record MemberEvent(long conversationId, ConversationMember member) {
     }

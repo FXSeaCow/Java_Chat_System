@@ -109,6 +109,10 @@ final class DatePickerField extends JPanel {
 
     private void showCalendar() {
         if (!isEnabled()) return;
+        createCalendar().show(this, 0, getHeight());
+    }
+
+    JPopupMenu createCalendar() {
         LocalDate today = LocalDate.now();
         LocalDate selected = getDate();
         LocalDate shown = selected == null ? today.minusYears(20) : selected;
@@ -146,7 +150,8 @@ final class DatePickerField extends JPanel {
         JLabel hint = new JLabel("Nhập hoặc chọn ngày");
         hint.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
         hint.setForeground(ChatTheme.MUTED);
-        footer.add(hint, BorderLayout.WEST);
+        hint.setHorizontalAlignment(SwingConstants.LEFT);
+        footer.add(hint, BorderLayout.CENTER);
         JButton clear = new JButton("Bỏ ngày sinh");
         clear.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
         clear.setForeground(ChatTheme.TEAL_DARK);
@@ -162,7 +167,7 @@ final class DatePickerField extends JPanel {
         footer.add(clear, BorderLayout.EAST);
         content.add(footer, BorderLayout.SOUTH);
         popup.add(content);
-        popup.show(this, 0, getHeight());
+        return popup;
     }
 
     private static <T> void styleSelector(JComboBox<T> selector) {
@@ -248,6 +253,9 @@ final class DatePickerField extends JPanel {
             setFont(new Font(Font.SANS_SERIF, selected ? Font.BOLD : Font.PLAIN, 13));
             setForeground(selected ? Color.WHITE : ChatTheme.INK);
             setPreferredSize(new Dimension(36, 36));
+            // Hiding the native button border still reserves its insets and clips the day number.
+            setBorder(BorderFactory.createEmptyBorder());
+            setMargin(new java.awt.Insets(0, 0, 0, 0));
             setContentAreaFilled(false);
             setBorderPainted(false);
             setFocusPainted(false);

@@ -20,11 +20,18 @@ public final class ProfilePanelSmokeTest {
     private ProfilePanelSmokeTest() { }
 
     public static void main(String[] args) throws Exception {
-        SwingUtilities.invokeAndWait(ProfilePanelSmokeTest::run);
+        var file = java.nio.file.Files.createTempFile("avatar", ".png");
+        try {
+            var image = new java.awt.image.BufferedImage(300, 200, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            javax.imageio.ImageIO.write(image, "png", file.toFile());
+            String photo = com.javachat.user.ui.groups.AvatarPhoto.encode(file.toFile());
+            SwingUtilities.invokeAndWait(() -> run(photo));
+        } finally { java.nio.file.Files.deleteIfExists(file); }
         System.out.println("ProfilePanelSmokeTest passed");
     }
 
-    private static void run() {
+    private static void run(String photo) {
+        checkCalendar();
         MockChatStore store = new MockChatStore();
         User me = store.currentUser();
         ProfilePanel panel = new ProfilePanel();
@@ -34,8 +41,8 @@ public final class ProfilePanelSmokeTest {
 
         List<JTextField> fields = find(panel, JTextField.class);
         JTextField name = fields.get(0);
-        JTextField avatar = fields.get(1);
-        JTextField address = fields.get(2);
+        JTextField address = fields.get(1);
+        JButton remove = button(panel, "Xóa ảnh");
         DatePickerField birth = find(panel, DatePickerField.class).get(0);
         JTextField birthInput = find(birth, JTextField.class).get(0);
         GenderSelector gender = find(panel, GenderSelector.class).get(0);
@@ -43,7 +50,7 @@ public final class ProfilePanelSmokeTest {
         JButton reset = button(panel, "Hoàn tác");
 
         check(name.getText().equals("Nguyễn Hoài An"), "loads display name");
-        check(fields.size() == 4, "birth date can be typed");
+        check(fields.size() == 3 && button(panel, "Chọn ảnh từ máy").isEnabled(), "local upload replaces URL field");
         check(birth.getDate().equals(LocalDate.of(2004, 3, 12)), "loads birth date");
         check(gender.getGender() == Gender.FEMALE && genderButton(gender, "Nữ").isSelected(),
                 "loads selected gender icon");
@@ -76,11 +83,7 @@ public final class ProfilePanelSmokeTest {
         birthInput.setText("29/2/2004");
         check(birth.getDate().equals(LocalDate.of(2004, 2, 29)), "valid typed leap date accepted");
         birthInput.setText("1/1/2004");
-        avatar.setText("ftp://example.com/a.png");
-        save.doClick();
-        check(sent.isEmpty(), "non-http avatar rejected");
-
-        avatar.setText("");
+        remove.doClick();
         address.setText("");
         genderButton(gender, "Khác").doClick();
         save.doClick();
@@ -104,9 +107,42 @@ public final class ProfilePanelSmokeTest {
                 && store.currentUser().gender() == Gender.OTHER, "store updated");
         check(!save.isEnabled() && name.getText().equals("Nguyễn An"), "saved values become baseline");
 
+        panel.selectAvatar(photo);
+        check(save.isEnabled() && remove.isEnabled(), "upload enables save");
+        reset.doClick();
+        check(!save.isEnabled() && !remove.isEnabled(), "undo removes draft photo");
+        panel.selectAvatar(photo);
+        save.doClick();
+        check(sent.size() == 2 && photo.equals(sent.getLast().avatarUrl()), "upload included in profile");
+        panel.setSaveSucceeded(store.updateProfile(sent.getLast()));
+        check(!save.isEnabled() && remove.isEnabled(), "saved photo reloaded");
         name.setText("Tên tạm");
         reset.doClick();
         check(name.getText().equals("Nguyễn An"), "reset restores saved values");
+    }
+
+    private static void checkCalendar() {
+        var picker = new DatePickerField(java.time.format.DateTimeFormatter.ofPattern("dd/MM/uuuu"), () -> {});
+        picker.setDate(LocalDate.of(2006, 12, 12));
+        var calendar = picker.createCalendar();
+        calendar.setSize(calendar.getPreferredSize());
+        layoutTree(calendar);
+        for (int day = 1; day <= 31; day++) {
+            JButton cell = button(calendar, Integer.toString(day));
+            var insets = cell.getInsets();
+            int available = cell.getWidth() - insets.left - insets.right;
+            check(available >= cell.getFontMetrics(cell.getFont()).stringWidth(cell.getText()),
+                    "calendar day clipped: " + day);
+        }
+        button(calendar, "31").doClick();
+        check(LocalDate.of(2006, 12, 31).equals(picker.getDate()), "select last day of December");
+    }
+
+    private static void layoutTree(Container root) {
+        root.doLayout();
+        for (Component child : root.getComponents()) {
+            if (child instanceof Container nested) layoutTree(nested);
+        }
     }
 
     private static <T extends Component> List<T> find(Container root, Class<T> type) {

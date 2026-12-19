@@ -128,7 +128,8 @@ public final class ChatPanel extends JPanel {
             g.dispose();
         }
     };
-    private final JLabel blockedNotice = new JLabel("Không thể nhắn tin 1-1 vì tài khoản này đã bị chặn.");
+    private final JLabel blockedNotice = new JLabel();
+    private final JButton groupInfo = new IconButton(Glyph.INFO, "Thông tin nhóm");
     private boolean conversationBlocked;
     private final JButton sendButton = new SendButton();
     private final JButton loadOlder = new JButton("Tải tin nhắn cũ");
@@ -198,6 +199,8 @@ public final class ChatPanel extends JPanel {
 
     public ChatPanel() {
         super(new BorderLayout());
+        groupInfo.getAccessibleContext().setAccessibleName("Thông tin nhóm");
+        groupInfo.addActionListener(event -> groupInfoListener.run());
         setBackground(CANVAS);
         messageList.setLayout(new BoxLayout(messageList, BoxLayout.Y_AXIS));
         messageList.setBackground(CANVAS);
@@ -285,6 +288,10 @@ public final class ChatPanel extends JPanel {
     public void setConversationBlocked(long conversationId, boolean blocked) {
         if (conversationId != conversationId()) return;
         conversationBlocked = blocked;
+        boolean group = conversation != null && conversation.conversation().type() == ConversationType.GROUP;
+        groupInfo.setVisible(!blocked);
+        blockedNotice.setText(group ? "Bạn đã rời nhóm. Bạn chỉ có thể xem lịch sử trò chuyện."
+                : "Không thể nhắn tin 1-1 vì tài khoản này đã bị chặn.");
         composer.setEditable(!blocked);
         blockedNotice.setVisible(blocked);
         updateSendState();
@@ -372,12 +379,30 @@ public final class ChatPanel extends JPanel {
         return conversation == null ? -1 : conversation.conversation().id();
     }
 
+    private Runnable groupInfoListener = () -> {};
+    private final Map<Long, String> nicknames = new HashMap<>();
+
+    public void setGroupInfoListener(Runnable listener) { groupInfoListener = listener; }
+
+    public void refreshHeader(ConversationSummary item) {
+        if (conversationId() != item.conversation().id() ||
+                (java.util.Objects.equals(conversation.title(), item.title())
+                && java.util.Objects.equals(conversation.avatarUrl(), item.avatarUrl()))) return;
+        conversation = item;
+        historySearch.setConversationTitle(ConversationListPanel.title(item));
+        remove(((BorderLayout) getLayout()).getLayoutComponent(BorderLayout.NORTH));
+        add(createHeader(item), BorderLayout.NORTH);
+        revalidate();
+        repaint();
+    }
+
     public void setConversation(ConversationSummary item) {
         if (item == null || item.conversation() == null) return;
         boolean changed = conversationId() != item.conversation().id();
         conversation = item;
         if (changed) {
             conversationBlocked = false;
+            groupInfo.setVisible(true);
             composer.setEditable(true);
             blockedNotice.setVisible(false);
             selectingMessages = false;
@@ -385,6 +410,7 @@ public final class ChatPanel extends JPanel {
             updateSelectionBar();
             messages.clear();
             conversationMembers = List.of();
+            nicknames.clear();
             freshIds.clear();
             animatedPending.clear();
             hasOlderHistory = false;
@@ -422,6 +448,11 @@ public final class ChatPanel extends JPanel {
         List<ConversationMember> next = members == null ? List.of() : List.copyOf(members);
         if (conversationMembers.equals(next)) return;
         conversationMembers = next;
+        nicknames.clear();
+        for (ConversationMember member : next) {
+            if (member.conversationId() == conversationId() && member.nickname() != null && !member.nickname().isBlank())
+                nicknames.put(member.userId(), member.nickname());
+        }
         if (conversation != null) renderPreservingPosition();
     }
 
@@ -480,7 +511,7 @@ public final class ChatPanel extends JPanel {
                 BorderFactory.createEmptyBorder(11, 20, 11, 20)));
         String title = ConversationListPanel.title(item);
         boolean group = item.conversation().type() == ConversationType.GROUP;
-        header.add(new ConversationListPanel.Avatar(title, group, 38), BorderLayout.WEST);
+        header.add(ConversationListPanel.avatar(item, 38), BorderLayout.WEST);
         JPanel labels = new JPanel();
         labels.setOpaque(false);
         labels.setLayout(new BoxLayout(labels, BoxLayout.Y_AXIS));
@@ -527,7 +558,7 @@ public final class ChatPanel extends JPanel {
         menu.add(new PopupItem("Chọn nhiều tin nhắn", () -> setSelectingMessages(true)));
         more.addActionListener(event ->
                 menu.show(more, more.getWidth() - menu.getPreferredSize().width, more.getHeight() + 6));
-        header.add(centered(4, find, call, more), BorderLayout.EAST);
+        header.add(group ? centered(4, find, more, groupInfo) : centered(4, find, call, more), BorderLayout.EAST);
         return header;
     }
 
@@ -589,14 +620,15 @@ public final class ChatPanel extends JPanel {
         }
     }
 
-    private void focusMessage(long messageId) {
+    void focusMessage(long messageId) {
         if (messages.stream().noneMatch(message -> message.id() == messageId)) return;
+        if (scrollTimer != null) scrollTimer.stop();
         focusedMessageId = messageId;
         showSearch(false);
         renderMessages(false);
         SwingUtilities.invokeLater(() -> {
             JPanel row = messageRows.get(messageId);
-            if (row == null) return;
+            if (row == null || focusedMessageId != messageId) return;
             scroll.validate();
             messageList.validate();
             int targetY = Math.max(0, row.getY() - Math.max(0,
@@ -841,6 +873,7 @@ public final class ChatPanel extends JPanel {
             boolean smooth = smoothNext;
             smoothNext = false;
             SwingUtilities.invokeLater(() -> {
+                if (focusedMessageId != -1) return;
                 if (smooth) smoothScrollToBottom();
                 else scroll.getVerticalScrollBar().setValue(scroll.getVerticalScrollBar().getMaximum());
             });
@@ -890,11 +923,15 @@ public final class ChatPanel extends JPanel {
         return markers;
     }
 
+    private String senderName(Long id, String fallback) {
+        return nicknames.getOrDefault(id, senderNames.getOrDefault(id, fallback));
+    }
+
     private JPanel readReceiptAvatars(List<Long> readers) {
         JPanel avatars = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 0));
         avatars.setOpaque(false);
         for (long userId : readers.subList(0, Math.min(4, readers.size()))) {
-            String name = senderNames.getOrDefault(userId,
+            String name = senderName(userId,
                     userId == currentUserId ? "Bạn" : "Thành viên #" + userId);
             SenderAvatar avatar = new SenderAvatar(name, senderAvatarUrls.get(userId), 20);
             avatar.setToolTipText(name + " đã xem");
@@ -969,7 +1006,7 @@ public final class ChatPanel extends JPanel {
         stack.setOpaque(false);
         stack.setLayout(new BoxLayout(stack, BoxLayout.Y_AXIS));
         if (conversation != null && conversation.conversation().type() == ConversationType.GROUP) {
-            String senderName = own ? "Bạn" : senderNames.getOrDefault(message.senderId(),
+            String senderName = own ? nicknames.getOrDefault(currentUserId, "Bạn") : senderName(message.senderId(),
                     message.senderId() == null ? "Thành viên không xác định" : "Thành viên #" + message.senderId());
             JLabel sender = new JLabel(senderName);
             sender.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
@@ -985,7 +1022,7 @@ public final class ChatPanel extends JPanel {
         JPanel messageContent = message.senderId() != null && !selectingMessages
                 ? withMessageActions(stack, message, own) : stack;
         if (!own && conversation != null && conversation.conversation().type() == ConversationType.GROUP) {
-            String name = senderNames.getOrDefault(message.senderId(),
+            String name = senderName(message.senderId(),
                     message.senderId() == null ? "Thành viên không xác định" : "Thành viên #" + message.senderId());
             JPanel pair = new JPanel(new BorderLayout(8, 0));
             pair.setOpaque(false);
@@ -1010,7 +1047,7 @@ public final class ChatPanel extends JPanel {
         return row;
     }
 
-    static final class SenderAvatar extends JPanel {
+    public static final class SenderAvatar extends JPanel {
         private static final int IMAGE_SIZE = 30;
         private static final Color[] COLORS = {
                 new Color(66, 156, 147), new Color(170, 143, 102),
@@ -1026,7 +1063,7 @@ public final class ChatPanel extends JPanel {
             this(name, url, IMAGE_SIZE);
         }
 
-        SenderAvatar(String name, String url, int size) {
+        public SenderAvatar(String name, String url, int size) {
             this.size = size;
             String[] words = name.strip().split("\\s+");
             initials = words.length > 1
@@ -1037,7 +1074,9 @@ public final class ChatPanel extends JPanel {
             setPreferredSize(new Dimension(size, size));
             setToolTipText(name);
             getAccessibleContext().setAccessibleName("Ảnh đại diện của " + name);
-            if (url != null && isHttpUrl(url)) {
+            if (url != null && url.startsWith("data:image/jpeg;base64,")) {
+                image = com.javachat.user.ui.groups.AvatarPhoto.decode(url);
+            } else if (url != null && isHttpUrl(url)) {
                 IMAGES.computeIfAbsent(url, key -> CompletableFuture.supplyAsync(() -> loadImage(key)))
                         .thenAccept(result -> SwingUtilities.invokeLater(() -> {
                             image = result;
@@ -1707,7 +1746,7 @@ public final class ChatPanel extends JPanel {
         }
     }
 
-    private enum Glyph { SEARCH, PHONE, MORE, SMILE, SPARKLE }
+    private enum Glyph { INFO, SEARCH, PHONE, MORE, SMILE, SPARKLE }
 
     /** Compact toolbar button with matching resting, hover and focus states. */
     private static final class IconButton extends JButton {
@@ -1767,6 +1806,13 @@ public final class ChatPanel extends JPanel {
                 case SEARCH -> {
                     g.drawOval(cx - 7, cy - 7, 10, 10);
                     g.drawLine(cx + 2, cy + 2, cx + 7, cy + 7);
+                }
+                case INFO -> {
+                    g.setColor(ChatTheme.TEAL_DARK);
+                    g.fillOval(cx - 9, cy - 9, 18, 18);
+                    g.setColor(Color.WHITE);
+                    g.fillOval(cx - 1, cy - 6, 3, 3);
+                    g.drawLine(cx, cy - 1, cx, cy + 5);
                 }
                 case MORE -> {
                     for (int dx = -6; dx <= 6; dx += 6) g.fillOval(cx + dx - 2, cy - 2, 4, 4);
