@@ -1,10 +1,11 @@
 package com.javachat.user.ui.account;
 
 import com.javachat.user.ui.ActionButton;
+import com.javachat.user.ui.groups.AvatarPhoto;
+import com.javachat.user.ui.groups.GroupEditDialog;
 
 import com.javachat.shared.dto.AuthDtos.ProfileUpdateRequest;
 import com.javachat.shared.dto.AuthDtos.ChangePasswordRequest;
-import com.javachat.shared.model.Gender;
 import com.javachat.shared.model.User;
 import com.javachat.user.ui.chat.ChatTheme;
 
@@ -13,7 +14,6 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
-import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -41,7 +41,6 @@ import java.net.URI;
 import java.net.URLConnection;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -62,19 +61,19 @@ public final class ProfilePanel extends JPanel {
             .withResolverStyle(ResolverStyle.STRICT);
     private static final int MAX_NAME = 100;
     private static final int MAX_ADDRESS = 255;
-    private static final int MAX_URL = 2048;
 
     private final AvatarPreview avatar = new AvatarPreview();
     private final JLabel headline = new JLabel(" ");
     private final JLabel username = new JLabel(" ");
     private final JLabel email = new JLabel(" ");
     private final JTextField displayName = field();
-    private final JTextField avatarUrl = field();
+    private String avatarSource = "";
+    private final JButton upload = secondary("Chọn ảnh từ máy");
+    private final JButton removePhoto = secondary("Xóa ảnh");
     private final JTextField address = field();
-    private final JTextField dateOfBirth = field();
-    private final JComboBox<GenderChoice> gender = new JComboBox<>(GenderChoice.values());
+    private final DatePickerField dateOfBirth = new DatePickerField(DATE, this::onEdited);
+    private final GenderSelector gender = new GenderSelector(this::onEdited);
     private final JLabel nameError = errorLabel();
-    private final JLabel avatarError = errorLabel();
     private final JLabel addressError = errorLabel();
     private final JLabel dateError = errorLabel();
     private final JLabel status = new JLabel(" ");
@@ -94,6 +93,7 @@ public final class ProfilePanel extends JPanel {
         super(new BorderLayout());
         setBackground(ChatTheme.MILK);
         setBorder(BorderFactory.createEmptyBorder(30, 40, 26, 40));
+        dateOfBirth.setBorder(fieldBorder(BORDER));
         add(header(), BorderLayout.NORTH);
 
         JPanel body = new JPanel(new BorderLayout(28, 0));
@@ -113,14 +113,17 @@ public final class ProfilePanel extends JPanel {
             @Override public void removeUpdate(DocumentEvent event) { onEdited(); }
             @Override public void changedUpdate(DocumentEvent event) { onEdited(); }
         };
-        for (JTextField field : new JTextField[] {displayName, avatarUrl, address, dateOfBirth}) {
+        for (JTextField field : new JTextField[] {displayName, address}) {
             field.getDocument().addDocumentListener(changes);
             field.addActionListener(event -> submit());
         }
-        gender.addActionListener(event -> onEdited());
-        avatarUrl.addFocusListener(new java.awt.event.FocusAdapter() {
-            @Override public void focusLost(java.awt.event.FocusEvent event) { refreshAvatar(); }
+        upload.addActionListener(event -> {
+            long id = user.id();
+            GroupEditDialog.chooseAvatar(this, label(user), avatarSource, data -> {
+                if (user != null && user.id() == id) selectAvatar(data);
+            });
         });
+        removePhoto.addActionListener(event -> selectAvatar(""));
         reset.addActionListener(event -> fill(user));
         save.addActionListener(event -> submit());
         changePassword.addActionListener(event -> showPasswordDialog());
@@ -253,15 +256,20 @@ public final class ProfilePanel extends JPanel {
         c.anchor = GridBagConstraints.NORTHWEST;
         int row = 0;
         row = addField(form, c, row, "Họ tên *", displayName, nameError);
-        row = addField(form, c, row, "Ảnh đại diện (URL)", avatarUrl, avatarError);
+        JPanel photoActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        photoActions.setOpaque(false);
+        photoActions.add(upload);
+        photoActions.add(Box.createHorizontalStrut(10));
+        photoActions.add(removePhoto);
+        JLabel formats = errorLabel();
+        formats.setForeground(MUTED);
+        formats.setText("JPG, PNG  ·  Tối đa 10 MB");
+        row = addField(form, c, row, "Ảnh đại diện", photoActions, formats);
         row = addField(form, c, row, "Địa chỉ", address, addressError);
 
         JPanel pair = new JPanel(new GridLayout(1, 2, 20, 0));
         pair.setOpaque(false);
-        pair.add(column("Ngày sinh (dd/MM/yyyy)", dateOfBirth, dateError));
-        gender.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
-        gender.setBackground(Color.WHITE);
-        gender.setPreferredSize(new Dimension(160, displayName.getPreferredSize().height));
+        pair.add(column("Ngày sinh", dateOfBirth, dateError));
         pair.add(column("Giới tính", gender, errorLabel()));
         c.gridy = row++;
         form.add(pair, c);
@@ -313,10 +321,10 @@ public final class ProfilePanel extends JPanel {
     private void fill(User value) {
         clearErrors();
         displayName.setText(value == null ? "" : nullToEmpty(value.displayName()));
-        avatarUrl.setText(value == null ? "" : nullToEmpty(value.avatarUrl()));
+        avatarSource = value == null ? "" : nullToEmpty(value.avatarUrl());
         address.setText(value == null ? "" : nullToEmpty(value.address()));
-        dateOfBirth.setText(value == null || value.dateOfBirth() == null ? "" : DATE.format(value.dateOfBirth()));
-        gender.setSelectedItem(GenderChoice.of(value == null ? null : value.gender()));
+        dateOfBirth.setDate(value == null ? null : value.dateOfBirth());
+        gender.setGender(value == null ? null : value.gender());
         showIdentity(value);
         refreshAvatar();
         status.setText(" ");
@@ -337,9 +345,10 @@ public final class ProfilePanel extends JPanel {
 
     private void updateButtons() {
         boolean enabled = user != null && !saving;
-        for (JComponent input : new JComponent[] {displayName, avatarUrl, address, dateOfBirth, gender}) {
+        for (JComponent input : new JComponent[] {displayName, upload, address, dateOfBirth, gender}) {
             input.setEnabled(enabled);
         }
+        removePhoto.setEnabled(enabled && !avatarSource.isBlank());
         boolean dirty = enabled && isDirty();
         save.setEnabled(dirty);
         reset.setEnabled(dirty);
@@ -350,45 +359,36 @@ public final class ProfilePanel extends JPanel {
     private boolean isDirty() {
         if (user == null) return false;
         return !Objects.equals(displayName.getText().strip(), nullToEmpty(user.displayName()))
-                || !Objects.equals(avatarUrl.getText().strip(), nullToEmpty(user.avatarUrl()))
+                || !Objects.equals(avatarSource, nullToEmpty(user.avatarUrl()))
                 || !Objects.equals(address.getText().strip(), nullToEmpty(user.address()))
-                || !Objects.equals(dateOfBirth.getText().strip(),
-                        user.dateOfBirth() == null ? "" : DATE.format(user.dateOfBirth()))
-                || ((GenderChoice) gender.getSelectedItem()).gender != user.gender();
+                || dateOfBirth.isDirtyComparedTo(user.dateOfBirth())
+                || gender.getGender() != user.gender();
     }
 
     private void submit() {
         if (user == null || saving || !isDirty()) return;
         clearErrors();
         String name = displayName.getText().strip();
-        String url = avatarUrl.getText().strip();
+        String url = avatarSource;
         String place = address.getText().strip();
-        String birth = dateOfBirth.getText().strip();
-        JTextField firstInvalid = null;
+        LocalDate birthDate = dateOfBirth.getDate();
+        JComponent firstInvalid = null;
 
         if (name.isEmpty()) {
             firstInvalid = invalid(displayName, nameError, "Vui lòng nhập họ tên.", firstInvalid);
         } else if (name.length() > MAX_NAME) {
             firstInvalid = invalid(displayName, nameError, "Họ tên tối đa " + MAX_NAME + " ký tự.", firstInvalid);
         }
-        if (!url.isEmpty() && (url.length() > MAX_URL || !isHttpUrl(url))) {
-            firstInvalid = invalid(avatarUrl, avatarError,
-                    "Đường dẫn ảnh phải bắt đầu bằng http:// hoặc https://.", firstInvalid);
-        }
         if (place.length() > MAX_ADDRESS) {
             firstInvalid = invalid(address, addressError, "Địa chỉ tối đa " + MAX_ADDRESS + " ký tự.", firstInvalid);
         }
-        LocalDate birthDate = null;
-        if (!birth.isEmpty()) {
-            try {
-                birthDate = LocalDate.parse(birth, DATE);
-                if (!birthDate.isBefore(LocalDate.now())) {
-                    firstInvalid = invalid(dateOfBirth, dateError, "Ngày sinh phải trước hôm nay.", firstInvalid);
-                } else if (birthDate.isBefore(LocalDate.of(1900, 1, 1))) {
-                    firstInvalid = invalid(dateOfBirth, dateError, "Ngày sinh không hợp lệ.", firstInvalid);
-                }
-            } catch (DateTimeParseException error) {
-                firstInvalid = invalid(dateOfBirth, dateError, "Dạng dd/MM/yyyy, ví dụ 12/03/2004.", firstInvalid);
+        if (dateOfBirth.hasInvalidDate()) {
+            firstInvalid = invalid(dateOfBirth, dateError, "Nhập ngày sinh theo dạng dd/MM/yyyy.", firstInvalid);
+        } else if (birthDate != null) {
+            if (!birthDate.isBefore(LocalDate.now())) {
+                firstInvalid = invalid(dateOfBirth, dateError, "Ngày sinh phải trước hôm nay.", firstInvalid);
+            } else if (birthDate.isBefore(LocalDate.of(1900, 1, 1))) {
+                firstInvalid = invalid(dateOfBirth, dateError, "Ngày sinh không hợp lệ.", firstInvalid);
             }
         }
         if (firstInvalid != null) {
@@ -401,20 +401,21 @@ public final class ProfilePanel extends JPanel {
         setStatus("Đang lưu thay đổi...", false);
         updateButtons();
         updateListener.accept(new ProfileUpdateRequest(name, emptyToNull(url), emptyToNull(place), birthDate,
-                ((GenderChoice) gender.getSelectedItem()).gender));
+                gender.getGender()));
     }
 
-    private JTextField invalid(JTextField field, JLabel error, String message, JTextField first) {
+    private JComponent invalid(JComponent field, JLabel error, String message, JComponent first) {
         error.setText(message);
         field.setBorder(fieldBorder(ERROR));
         return first == null ? field : first;
     }
 
     private void clearErrors() {
-        for (JLabel label : new JLabel[] {nameError, avatarError, addressError, dateError}) label.setText(" ");
-        for (JTextField field : new JTextField[] {displayName, avatarUrl, address, dateOfBirth}) {
+        for (JLabel label : new JLabel[] {nameError, addressError, dateError}) label.setText(" ");
+        for (JTextField field : new JTextField[] {displayName, address}) {
             field.setBorder(fieldBorder(BORDER));
         }
+        dateOfBirth.setBorder(fieldBorder(BORDER));
     }
 
     private void setStatus(String message, boolean error) {
@@ -422,13 +423,23 @@ public final class ProfilePanel extends JPanel {
         status.setText(message);
     }
 
+    void selectAvatar(String data) {
+        avatarSource = data;
+        refreshAvatar();
+        onEdited();
+    }
+
     private void refreshAvatar() {
         avatar.setInitials(initials(displayName.getText()));
-        String url = avatarUrl.getText().strip();
+        String url = avatarSource;
+        if (url.startsWith("data:image/jpeg;base64,")) {
+            avatar.setImage(AvatarPhoto.decode(url), url);
+            return;
+        }
         avatar.setImage(null, url);
         if (url.isEmpty() || !isHttpUrl(url)) return;
         CompletableFuture.supplyAsync(() -> loadImage(url)).thenAccept(image -> SwingUtilities.invokeLater(() -> {
-            if (url.equals(avatarUrl.getText().strip())) avatar.setImage(image, url);
+            if (url.equals(avatarSource)) avatar.setImage(image, url);
         }));
     }
 
@@ -503,28 +514,6 @@ public final class ProfilePanel extends JPanel {
     return new ActionButton(text, ActionButton.Style.SECONDARY);
     }
 
-    private enum GenderChoice {
-        NONE("Chưa chọn", null),
-        MALE("Nam", Gender.MALE),
-        FEMALE("Nữ", Gender.FEMALE),
-        OTHER("Khác", Gender.OTHER);
-
-        private final String label;
-        private final Gender gender;
-
-        GenderChoice(String label, Gender gender) {
-            this.label = label;
-            this.gender = gender;
-        }
-
-        static GenderChoice of(Gender gender) {
-            for (GenderChoice choice : values()) if (choice.gender == gender) return choice;
-            return NONE;
-        }
-
-        @Override public String toString() { return label; }
-    }
-
     /** Round avatar showing the loaded image, or the user's initials while none is available. */
     private static final class AvatarPreview extends JPanel {
         private static final int SIZE = 112;
@@ -543,7 +532,7 @@ public final class ProfilePanel extends JPanel {
         void setImage(Image value, String source) {
             image = value;
             setToolTipText(value == null && source != null && !source.isBlank()
-                    ? "Chưa tải được ảnh từ đường dẫn này" : null);
+                    ? "Không tải được ảnh đại diện" : null);
             repaint();
         }
 

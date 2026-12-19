@@ -151,6 +151,13 @@ public final class OnlineFriendsPanel extends JPanel {
         updateMessageButton();
     }
 
+    /** Online friends in the same order shown on this page. */
+    public List<User> onlineUsers() {
+        List<User> users = new ArrayList<>(model.size());
+        for (int index = 0; index < model.size(); index++) users.add(model.get(index));
+        return users;
+    }
+
     private void openSelectedFriend() {
         User selected = list.getSelectedValue();
         if (selected != null) openConversation.accept(selected);
@@ -244,7 +251,9 @@ public final class OnlineFriendsPanel extends JPanel {
                 int index, boolean isSelected, boolean focused) {
             selected = isSelected;
             String displayName = name(user);
-            avatar.setText(displayName.substring(0, 1).toUpperCase(Locale.ROOT));
+            avatar.setIcon(com.javachat.user.ui.groups.AvatarPhoto.icon(user.avatarUrl(), 42));
+            avatar.setOpaque(avatar.getIcon() == null);
+            avatar.setText(avatar.getIcon() != null ? "" : displayName.substring(0, 1).toUpperCase(Locale.ROOT));
             name.setText(displayName);
             String username = user.username() == null ? "" : "@" + user.username() + " · ";
             status.setText(username + since(onlineSince.get(user.id())));

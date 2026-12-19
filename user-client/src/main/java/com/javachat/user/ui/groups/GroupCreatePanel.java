@@ -14,7 +14,6 @@ import java.util.function.Consumer;
 /** Form for JC-34. Submits data through a callback and performs no network work. */
 public final class GroupCreatePanel extends JPanel {
     private final GroupUi.Field name = new GroupUi.Field("Ví dụ: Java Study Group");
-    private final JTextArea description = new JTextArea(3, 20);
     private final GroupUi.Field search = new GroupUi.Field("Tìm thành viên…");
     private final JPanel memberList = new JPanel();
     private final JLabel selectedCount = new JLabel("Đã chọn 0");
@@ -40,7 +39,7 @@ public final class GroupCreatePanel extends JPanel {
         header.add(GroupUi.hint("Đặt tên nhóm và chọn ít nhất một thành viên."));
         card.add(header, BorderLayout.NORTH);
 
-        // name + description + picker header
+        // name and member picker
         JPanel top = new JPanel();
         top.setOpaque(false);
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
@@ -48,10 +47,6 @@ public final class GroupCreatePanel extends JPanel {
         GroupUi.gap(top, 8);
         name.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
         top.add(GroupUi.left(name));
-        GroupUi.gap(top, 16);
-        top.add(GroupUi.section("Mô tả"));
-        GroupUi.gap(top, 8);
-        top.add(GroupUi.areaBox(description, 84));
         GroupUi.gap(top, 18);
 
         JPanel pickerHead = new JPanel(new BorderLayout());
@@ -121,7 +116,6 @@ public final class GroupCreatePanel extends JPanel {
 
     public void clearForm() {
         name.setText("");
-        description.setText("");
         search.setText("");
         validation.setText(" ");
         choices.forEach(choice -> choice.selected.setSelected(false));
@@ -147,7 +141,7 @@ public final class GroupCreatePanel extends JPanel {
         if (groupName.isEmpty()) { validation.setText("Vui lòng nhập tên nhóm."); name.requestFocusInWindow(); return; }
         if (ids.isEmpty()) { validation.setText("Vui lòng chọn ít nhất một thành viên."); return; }
         validation.setText(" ");
-        createListener.accept(new GroupCreateRequest(groupName, description.getText().strip(), null, ids));
+        createListener.accept(new GroupCreateRequest(groupName, "", null, ids));
     }
 
     private void applyFilter() {

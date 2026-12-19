@@ -329,15 +329,22 @@ public final class PeopleSearchPanel extends JPanel {
 
     private static final class Avatar extends JPanel {
         private String initial = "?";
+        private javax.swing.Icon photo;
         Avatar() { setOpaque(false); setPreferredSize(new Dimension(48, 48)); }
         void setUser(User user) {
             String value = user.displayName() == null || user.displayName().isBlank() ? user.username() : user.displayName();
+            photo = com.javachat.user.ui.groups.AvatarPhoto.icon(user.avatarUrl(), 48);
             initial = value == null || value.isBlank() ? "?" : value.substring(0, 1).toUpperCase(Locale.ROOT);
         }
         protected void paintComponent(Graphics graphics) {
             super.paintComponent(graphics);
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            if (photo != null) {
+                photo.paintIcon(this, g, 0, 14);
+                g.dispose();
+                return;
+            }
             g.setColor(ChatTheme.TEAL_PALE); g.fillOval(0, 14, 48, 48);
             g.setColor(BLUE); g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
             var metrics = g.getFontMetrics();

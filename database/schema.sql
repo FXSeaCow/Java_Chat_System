@@ -16,7 +16,7 @@ CREATE TABLE public.users (
     reset_password_hash VARCHAR(255),
     reset_password_expires_at TIMESTAMPTZ,
     display_name    VARCHAR(100) NOT NULL,
-    avatar_url      VARCHAR(2048),
+    avatar_url      TEXT,
     address         VARCHAR(255),
     date_of_birth   DATE,
     gender          VARCHAR(10),
@@ -125,6 +125,7 @@ CREATE INDEX idx_conversations_type_updated
 CREATE TABLE public.conversation_members (
     conversation_id BIGINT NOT NULL,
     user_id         BIGINT NOT NULL,
+    nickname        VARCHAR(50),
     member_role     VARCHAR(20) NOT NULL DEFAULT 'MEMBER',
     joined_at       TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     left_at         TIMESTAMPTZ(3),
@@ -150,7 +151,7 @@ CREATE TABLE public.group_details (
     conversation_id BIGINT NOT NULL,
     owner_id        BIGINT NOT NULL,
     name            VARCHAR(100) NOT NULL,
-    avatar_url      VARCHAR(2048),
+    avatar_url      TEXT,
     description     TEXT,
     created_at      TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 

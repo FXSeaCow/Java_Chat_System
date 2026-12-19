@@ -1,5 +1,7 @@
 package com.javachat.server.database;
 
+import com.javachat.shared.json.Json;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -66,9 +68,9 @@ public final class ChatRepository {
             throw new IllegalArgumentException("Họ và tên phải có từ 1 đến 100 ký tự.");
         if (address != null && address.length() > 255)
             throw new IllegalArgumentException("Địa chỉ không được vượt quá 255 ký tự.");
-        if (avatarUrl != null && (avatarUrl.length() > 2048
-                || !avatarUrl.matches("(?i)https?://[^\\s]+")))
-            throw new IllegalArgumentException("Đường dẫn ảnh đại diện phải là URL HTTP hoặc HTTPS hợp lệ.");
+        if (avatarUrl != null && !(avatarUrl.length() <= 2048 && avatarUrl.matches("(?i)https?://[^\\s]+"))
+                && com.javachat.shared.model.AvatarImage.decode(avatarUrl) == null)
+            throw new IllegalArgumentException("Ảnh đại diện không hợp lệ.");
         if (gender != null && !Set.of("MALE", "FEMALE", "OTHER").contains(gender))
             throw new IllegalArgumentException("Giới tính không hợp lệ.");
         LocalDate birth = null;
@@ -123,8 +125,9 @@ public final class ChatRepository {
                     "SELECT id, type, created_by, created_at, updated_at FROM public.conversations "
                             + "WHERE id IN (" + mine + ") ORDER BY updated_at DESC", currentUserId));
             result.put("members", rows(connection,
-                    "SELECT conversation_id, user_id, member_role, joined_at, left_at, last_read_at, cleared_through_message_id "
-                            + "FROM public.conversation_members WHERE conversation_id IN (" + mine + ") "
+                    "SELECT conversation_id, user_id, member_role, joined_at, left_at, last_read_at, cleared_through_message_id, "
+                            + "to_jsonb(cm)->>'nickname' AS nickname "
+                            + "FROM public.conversation_members cm WHERE conversation_id IN (" + mine + ") "
                             + "ORDER BY conversation_id, joined_at", currentUserId));
             result.put("hiddenMessageIds", rows(connection,
                     "SELECT h.message_id, m.conversation_id FROM public.message_hidden_for_users h "
@@ -242,6 +245,71 @@ public final class ChatRepository {
                 throw new IllegalArgumentException("Conversation unavailable");
         }
     }
+
+    /** Mark only messages through a message the client actually displayed. */
+    public ReadUpdate markConversationRead(long conversationId, long messageId) throws SQLException {
+        if (conversationId <= 0 || messageId <= 0)
+            throw new IllegalArgumentException("Invalid conversation or message");
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                List<Map<String, Object>> visible = rows(connection, """
+                        SELECT m.created_at FROM public.messages m
+                        JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
+                        WHERE m.id = ? AND m.conversation_id = ? AND cm.user_id = ?
+                          AND cm.left_at IS NULL AND m.id > cm.cleared_through_message_id
+                          AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                              WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                        """ + VISIBLE_MESSAGE, messageId, conversationId, currentUserId);
+                if (visible.isEmpty()) throw new IllegalArgumentException("Message is unavailable");
+                Instant watermark = Instant.parse((String) visible.getFirst().get("created_at"));
+                java.sql.Timestamp timestamp = java.sql.Timestamp.from(watermark);
+                boolean changed = execute(connection, """
+                        UPDATE public.conversation_members SET last_read_at = ?
+                        WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL
+                          AND (last_read_at IS NULL OR last_read_at < ?)
+                        """, timestamp, conversationId, currentUserId, timestamp) == 1;
+                if (changed) execute(connection, """
+                        INSERT INTO public.message_reads (message_id, user_id, read_at)
+                        SELECT m.id, ?, CURRENT_TIMESTAMP(3)
+                        FROM public.messages m
+                        JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
+                        WHERE m.conversation_id = ? AND cm.user_id = ?
+                          AND (m.created_at, m.id) <= (?, ?)
+                          AND m.id > cm.cleared_through_message_id
+                          AND m.sender_id IS NOT NULL AND m.sender_id <> ?
+                          AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                              WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                        """ + VISIBLE_MESSAGE + " ON CONFLICT (message_id, user_id) DO NOTHING",
+                        currentUserId, conversationId, currentUserId, timestamp, messageId, currentUserId);
+                int unreadCount = ((Number) rows(connection, """
+                        SELECT COUNT(*) AS unread_count FROM public.messages m
+                        JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
+                        WHERE m.conversation_id = ? AND cm.user_id = ? AND cm.left_at IS NULL
+                          AND m.id > cm.cleared_through_message_id
+                          AND m.sender_id IS NOT NULL AND m.sender_id <> ?
+                          AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
+                          AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                              WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                        """ + VISIBLE_MESSAGE, conversationId, currentUserId, currentUserId)
+                        .getFirst().get("unread_count")).intValue();
+                if (changed) rows(connection, "SELECT pg_notify('chat_read_events', ?)",
+                        Json.stringify(Map.of("conversationId", conversationId, "userId", currentUserId,
+                                "messageId", messageId, "lastReadAt", watermark.toString(),
+                                "unreadCount", unreadCount)));
+                Set<Long> recipients = changed ? conversationMemberIds(connection, conversationId) : Set.of();
+                connection.commit();
+                return new ReadUpdate(conversationId, currentUserId, messageId, watermark,
+                        unreadCount, changed, recipients);
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    public record ReadUpdate(long conversationId, long userId, long messageId, Instant lastReadAt,
+                             int unreadCount, boolean changed, Set<Long> recipients) { }
 
     public void hideMessages(long conversationId, List<Long> messageIds) throws SQLException {
         List<Long> ids = checkedMessageIds(messageIds);
@@ -705,17 +773,57 @@ public final class ChatRepository {
                 currentUserId + ":" + requestId);
     }
 
-    public void updateGroup(long conversationId, String name, String description) throws SQLException {
-        if (name == null || name.isBlank() || name.length() > 100)
-            throw new IllegalArgumentException("Group name must contain 1 to 100 characters");
+    @FunctionalInterface
+    private interface GroupEdit {
+        void apply(Connection connection) throws SQLException;
+    }
+
+    // Use the same group row lock as member removal, including during permission checks.
+    private Set<Long> editGroup(long id, GroupEdit edit) throws SQLException {
         try (Connection connection = config.openConnection()) {
-            requireGroupAdmin(connection, conversationId);
-            int count = execute(connection, """
-                    UPDATE public.group_details SET name = ?, description = ?
-                    WHERE conversation_id = ?
-                    """, name.strip(), description, conversationId);
-            if (count == 0) throw new IllegalArgumentException("Group unavailable");
+            connection.setAutoCommit(false);
+            try {
+                groupVersion(connection, id, true);
+                edit.apply(connection);
+                var recipients = conversationMemberIds(connection, id);
+                connection.commit();
+                return recipients;
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
         }
+    }
+
+    public Set<Long> updateGroup(long id, String name, String description, String avatar) throws SQLException {
+        if ((name == null && avatar == null) || (name != null && (name.isBlank() || name.length() > 100)))
+            throw new IllegalArgumentException("Tên nhóm cần từ 1 đến 100 ký tự.");
+        if (avatar != null && !avatar.isEmpty() && com.javachat.shared.model.AvatarImage.decode(avatar) == null)
+            throw new IllegalArgumentException("Ảnh nhóm không hợp lệ.");
+        return editGroup(id, connection -> {
+            if (description == null) requireMember(connection, id);
+            else requireGroupAdmin(connection, id);
+            if (avatar != null)
+                execute(connection, "UPDATE public.group_details SET avatar_url = NULLIF(?, '') WHERE conversation_id = ?",
+                        avatar, id);
+            if (name != null)
+                execute(connection, "UPDATE public.group_details SET name = ?, description = COALESCE(?, description) WHERE conversation_id = ?",
+                        name.strip(), description, id);
+        });
+    }
+
+    public Set<Long> setNickname(long id, long userId, String nickname) throws SQLException {
+        String value = nickname.strip();
+        if (value.length() > 50 || value.chars().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("Biệt danh tối đa 50 ký tự, không xuống dòng.");
+        return editGroup(id, connection -> {
+            requireMember(connection, id);
+            if (execute(connection, """
+                    UPDATE public.conversation_members SET nickname = NULLIF(?, '')
+                    WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL
+                    """, value, id, userId) != 1)
+                throw new IllegalArgumentException("Thành viên không còn trong nhóm.");
+        });
     }
 
     public record KeyRotation(long expectedVersion, Map<Long, String> envelopes) { }
@@ -751,7 +859,7 @@ public final class ChatRepository {
         String message = switch (action) {
             case "ADD" -> actorName + " đã thêm " + targetName + " vào nhóm.";
             case "REMOVE" -> actorName + " đã xóa " + targetName + " khỏi nhóm.";
-            default -> actorName + " đã rời nhóm.";
+            default -> actorName + " đã rời khỏi nhóm.";
         };
         execute(connection, """
                 INSERT INTO public.messages (conversation_id, message_type, content)
@@ -759,6 +867,11 @@ public final class ChatRepository {
                 """, conversationId, message);
         execute(connection, "UPDATE public.conversations SET updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?",
                 conversationId);
+        return membershipChange(connection, conversationId, target);
+    }
+
+    private MembershipChange membershipChange(Connection connection, long conversationId, long target)
+            throws SQLException {
         var recipients = new java.util.HashSet<>(conversationMemberIds(connection, conversationId));
         recipients.add(target);
         String groupName = (String) rows(connection,
@@ -898,6 +1011,13 @@ public final class ChatRepository {
                             last_read_at = NULL
                         WHERE conversation_id = ? AND user_id = ? AND left_at IS NOT NULL
                         """, conversationId, userId);
+                if (updated == 1 && !rows(connection, """
+                        SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                        AND table_name = 'conversation_members' AND column_name = 'nickname'
+                        """).isEmpty()) {
+                    execute(connection, "UPDATE public.conversation_members SET nickname = NULL WHERE conversation_id = ? AND user_id = ?",
+                            conversationId, userId);
+                }
                 if (updated == 0) {
                     if (!rows(connection, """
                             SELECT user_id FROM public.conversation_members
@@ -925,6 +1045,11 @@ public final class ChatRepository {
     }
 
     public MembershipChange removeGroupMember(long conversationId, long userId, KeyRotation rotation) throws SQLException {
+        return removeGroupMember(conversationId, userId, rotation, false);
+    }
+
+    public MembershipChange removeGroupMember(long conversationId, long userId, KeyRotation rotation,
+                                               boolean silent) throws SQLException {
         try (Connection connection = config.openConnection()) {
             connection.setAutoCommit(false);
             try {
@@ -939,8 +1064,9 @@ public final class ChatRepository {
                 if (count == 0) throw new IllegalArgumentException(leaving
                         ? "Chủ nhóm không thể rời nhóm." : "Không thể xóa thành viên này.");
                 if (!leaving) rotateGroupKey(connection, conversationId, version, rotation);
-                MembershipChange change = membershipNotice(connection, conversationId, userId,
-                        leaving ? "LEAVE" : "REMOVE");
+                MembershipChange change = leaving && silent
+                        ? membershipChange(connection, conversationId, userId)
+                        : membershipNotice(connection, conversationId, userId, leaving ? "LEAVE" : "REMOVE");
                 connection.commit();
                 return change;
             } catch (SQLException | RuntimeException error) {
@@ -950,18 +1076,26 @@ public final class ChatRepository {
         }
     }
 
-    public void changeGroupRole(long conversationId, long userId, String role) throws SQLException {
-        if (!"ADMIN".equals(role) && !"MEMBER".equals(role))
+    public Set<Long> changeGroupRole(long id, long userId, String role) throws SQLException {
+        if (!"ADMIN".equals(role) && !"MEMBER".equals(role) && !"OWNER".equals(role))
             throw new IllegalArgumentException("Invalid group role");
-        try (Connection connection = config.openConnection()) {
-            requireOwner(connection, conversationId);
-            int count = execute(connection, """
+        if (userId == currentUserId) throw new IllegalArgumentException("Không thể tự đổi vai trò.");
+        return editGroup(id, connection -> {
+            requireOwner(connection, id);
+            if ("OWNER".equals(role)) {
+                if (execute(connection, """
+                        UPDATE public.conversation_members SET member_role = 'MEMBER'
+                        WHERE conversation_id = ? AND user_id = ? AND member_role = 'OWNER' AND left_at IS NULL
+                        """, id, currentUserId) != 1)
+                    throw new IllegalArgumentException("Chỉ trưởng nhóm mới được chuyển quyền.");
+                execute(connection, "UPDATE public.group_details SET owner_id = ? WHERE conversation_id = ?", userId, id);
+            }
+            if (execute(connection, """
                     UPDATE public.conversation_members SET member_role = ?
-                    WHERE conversation_id = ? AND user_id = ? AND member_role <> 'OWNER'
-                      AND left_at IS NULL
-                    """, role, conversationId, userId);
-            if (count == 0) throw new IllegalArgumentException("Member unavailable");
-        }
+                    WHERE conversation_id = ? AND user_id = ? AND member_role <> 'OWNER' AND left_at IS NULL
+                    """, role, id, userId) != 1)
+                throw new IllegalArgumentException("Thành viên không còn trong nhóm.");
+        });
     }
 
     private void requireMember(Connection connection, long conversationId) throws SQLException {

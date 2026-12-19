@@ -233,6 +233,19 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
                             .filter(recipient -> recipient != userId)
                             .collect(java.util.stream.Collectors.toSet())));
         }
+        if (type == MessageType.MESSAGE_READ_REQUEST) {
+            long messageId = ProtocolJson.payload(payload, ChatDtos.MessageReadRequest.class).messageId();
+            ChatMessage message = models.message(messageId)
+                    .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+            var read = chat.markConversationRead(message.conversationId(), messageId);
+            var event = new ChatDtos.ConversationReadEvent(read.conversationId(), read.userId(),
+                    read.messageId(), read.lastReadAt(), read.unreadCount());
+            return new TcpServer.Result(MessageType.MESSAGE_READ_RESPONSE, event,
+                    () -> {
+                        if (read.changed())
+                            server.publishEvent(MessageType.MESSAGE_READ_EVENT, event, read.recipients());
+                    });
+        }
         throw new UnsupportedOperationException(type.name());
     }
 
@@ -245,8 +258,7 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
         }
         if (type == MessageType.GROUP_UPDATE_REQUEST) {
             GroupDtos.GroupUpdateRequest request = ProtocolJson.payload(payload, GroupDtos.GroupUpdateRequest.class);
-            if (request.avatarUrl() != null) throw new UnsupportedOperationException("Group avatar update");
-            chat.updateGroup(request.conversationId(), request.name(), request.description());
+            chat.updateGroup(request.conversationId(), request.name(), request.description(), request.avatarUrl());
             return result(MessageType.GROUP_UPDATE_RESPONSE, groupResponse(request.conversationId()));
         }
         if (type == MessageType.GROUP_MEMBER_LIST_REQUEST) {
@@ -257,8 +269,10 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
         }
         if (type == MessageType.GROUP_MEMBER_REMOVE_REQUEST) {
             GroupDtos.MemberRemoveRequest request = ProtocolJson.payload(payload, GroupDtos.MemberRemoveRequest.class);
-            chat.removeGroupMember(request.conversationId(), request.userId());
-            return result(MessageType.GROUP_MEMBER_REMOVE_RESPONSE, Map.of("ok", true));
+            var change = chat.removeGroupMember(request.conversationId(), request.userId(), null, request.silent());
+            return new TcpServer.Result(MessageType.GROUP_MEMBER_REMOVE_RESPONSE, Map.of("ok", true),
+                    () -> server.publishMemberRemoval(request.conversationId(), request.userId(),
+                            request.userId() == userId, request.silent(), change));
         }
         if (type == MessageType.GROUP_MEMBER_ROLE_UPDATE_REQUEST) {
             GroupDtos.MemberRoleUpdateRequest request = ProtocolJson.payload(payload, GroupDtos.MemberRoleUpdateRequest.class);

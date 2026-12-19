@@ -90,7 +90,8 @@ public final class MainFrame extends JFrame {
     private JButton friendsButton;
     private JButton onlineButton;
     private JButton requestsButton;
-    private JButton settingsButton;
+    private final JPanel listCard = new RoundedSurface(ChatTheme.MILK);
+    private List<GroupDetails> groups = List.of();
     private JButton accountButton;
     private Consumer<ConversationSummary> openConversation = ignored -> { };
 
@@ -130,9 +131,7 @@ public final class MainFrame extends JFrame {
         navigation.add(Box.createVerticalStrut(8));
         navigation.add(requestsButton);
         navigation.add(Box.createVerticalGlue());
-        settingsButton = railButton("Quản lý nhóm", false);
-        settingsButton.addActionListener(event -> { showChats(); showDetail(groupManagement); setActiveRail(settingsButton); });
-        navigation.add(settingsButton);
+
         navigation.add(Box.createVerticalStrut(8));
         accountButton = railButton("Tài khoản", false);
         accountButton.addActionListener(event -> showAccount());
@@ -143,7 +142,11 @@ public final class MainFrame extends JFrame {
         workspace.add(navigation, BorderLayout.WEST);
         JPanel chatPage = new JPanel(new BorderLayout(10, 0));
         chatPage.setOpaque(false);
-        JPanel listCard = new RoundedSurface(ChatTheme.MILK);
+        chat.setGroupInfoListener(this::toggleGroupInfo);
+        groupManagement.setCloseListener(this::closeGroupInfo);
+        chatPage.addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent e) { fitGroupInfo(); }
+        });
         listCard.setPreferredSize(new Dimension(300, 0));
         listCard.add(conversations, BorderLayout.CENTER);
         chatPage.add(listCard, BorderLayout.WEST);
@@ -175,7 +178,7 @@ public final class MainFrame extends JFrame {
         JLabel appName = new JLabel("E-Chat Desktop");
         appName.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 20));
         appName.setForeground(INK);
-        JLabel caption = new JLabel("Chat desktop • redesigned");
+        JLabel caption = new JLabel("Kết nối và trò chuyện");
         caption.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
         caption.setForeground(MUTED);
         brandText.add(appName);
@@ -222,7 +225,7 @@ public final class MainFrame extends JFrame {
             showDetail(groupCreate);
             groupCreate.preselectMember(user.id());
         });
-        conversations.setManageGroupListener(() -> showDetail(groupManagement));
+
     }
 
     private static JButton railButton(String tooltip, boolean brand) {
@@ -273,10 +276,12 @@ public final class MainFrame extends JFrame {
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            if (getModel().isRollover() || getModel().isPressed()) {
-                g.setColor(close ? new Color(250, 222, 215) : new Color(225, 239, 233));
-                g.fillRoundRect(1, 1, getWidth() - 2, getHeight() - 2, 11, 11);
-            }
+            boolean hover = getModel().isRollover();
+            g.setColor(close && hover ? new Color(250, 229, 223)
+                    : hover ? new Color(225, 239, 233) : new Color(245, 248, 241));
+            g.fillRoundRect(1, 1, getWidth() - 2, getHeight() - 2, 11, 11);
+            g.setColor(close && hover ? new Color(232, 182, 173) : new Color(224, 232, 222));
+            g.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 11, 11);
             if (hasFocus()) {
                 g.setColor(ChatTheme.TEAL_DARK);
                 g.setStroke(new BasicStroke(1.5f));
@@ -455,13 +460,26 @@ public final class MainFrame extends JFrame {
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            boolean active = !brand && !NAVY.equals(getBackground());
             if (brand) {
                 g.setPaint(new java.awt.GradientPaint(5, 4, new Color(73, 201, 182),
                         46, 42, new Color(32, 149, 145)));
                 g.fillRoundRect(3, 2, getWidth() - 6, 42, 14, 14);
-            } else if (!NAVY.equals(getBackground()) || getModel().isRollover()) {
-                g.setColor(getModel().isRollover() ? new Color(66, 137, 131) : getBackground());
-                g.fillRoundRect(2, 1, getWidth() - 4, 44, 13, 13);
+            } else if (active || getModel().isRollover()) {
+                if (active) {
+                    g.setPaint(new java.awt.GradientPaint(2, 1, new Color(67, 156, 145),
+                            getWidth(), 45, new Color(39, 111, 111)));
+                } else {
+                    g.setColor(new Color(255, 255, 255, 28));
+                }
+                g.fillRoundRect(2, 1, getWidth() - 4, 44, 15, 15);
+                if (active) {
+                    g.setColor(new Color(197, 255, 238, 160));
+                    g.setStroke(new BasicStroke(1f));
+                    g.drawRoundRect(2, 1, getWidth() - 5, 43, 15, 15);
+                    g.setColor(new Color(218, 255, 242));
+                    g.fillRoundRect(3, 13, 3, 20, 3, 3);
+                }
             }
             g.setColor(Color.WHITE);
             if (brand) {
@@ -585,19 +603,27 @@ public final class MainFrame extends JFrame {
 
     /** Supply FRIEND_LIST_RESPONSE on the Swing event dispatch thread. */
     public void setFriendList(FriendListResponse response) {
+        onlineFriends.setOnlineUserIds(response == null ? List.of() : response.onlineFriendIds());
         updateFriendLists(response);
-        if (response != null) setOnlineUserIds(response.onlineFriendIds());
     }
 
     public void updateFriendLists(FriendListResponse response) {
         friends.setFriendList(response);
         friendRequests.setFriendList(response);
         onlineFriends.setFriendList(response);
+        syncFriendPresence();
+    }
+
+    private void syncFriendPresence() {
+        List<User> online = onlineFriends.onlineUsers();
+        friends.setOnlineUserIds(online.stream().map(User::id).toList());
+        conversations.setOnlineFriends(online);
     }
 
     /** Initial set of online user IDs, if the application has a presence snapshot. */
     public void setOnlineUserIds(java.util.Collection<Long> userIds) {
         onlineFriends.setOnlineUserIds(userIds);
+        syncFriendPresence();
     }
 
     /** Called on the Swing event thread when realtime connection state changes. */
@@ -616,6 +642,7 @@ public final class MainFrame extends JFrame {
     /** Apply USER_PRESENCE_CHANGED_EVENT on the Swing event dispatch thread. */
     public void applyPresence(PresenceChangedEvent event) {
         onlineFriends.applyPresence(event);
+        syncFriendPresence();
     }
 
     public void setFriendRequestUsers(List<User> users) {
@@ -637,6 +664,7 @@ public final class MainFrame extends JFrame {
     public void setOpenFriendConversationListener(Consumer<User> listener) {
         friends.setOpenConversationListener(listener);
         onlineFriends.setOpenConversationListener(listener);
+        conversations.setOpenOnlineFriendListener(listener);
     }
 
     public void setRemoveFriendListener(Consumer<User> listener) {
@@ -719,9 +747,9 @@ public final class MainFrame extends JFrame {
     }
 
     private void setActiveRail(JButton selected) {
-        for (JButton button : new JButton[] {chatsButton, friendsButton, onlineButton, requestsButton, settingsButton,
+        for (JButton button : new JButton[] {chatsButton, friendsButton, onlineButton, requestsButton,
                 accountButton}) {
-            if (button != null) button.setBackground(button == selected ? new Color(44, 112, 111) : NAVY);
+            if (button != null) button.setBackground(button == selected ? new Color(48, 132, 125) : NAVY);
         }
     }
 
@@ -738,6 +766,7 @@ public final class MainFrame extends JFrame {
         conversations.clearSelection();
         String name = user.displayName() == null || user.displayName().isBlank()
                 ? user.username() : user.displayName();
+        closeGroupInfo();
         detail.removeAll();
         detail.add(emptyDetail("Đang mở hội thoại", "Với " + name + "…"), BorderLayout.CENTER);
         detail.revalidate();
@@ -758,6 +787,13 @@ public final class MainFrame extends JFrame {
         if (chat.conversationId() == conversationId) chat.setMessages(messages);
     }
 
+    public void setConversationMembers(long conversationId, List<ConversationMember> members) {
+        if (chat.conversationId() == conversationId) {
+            chat.setConversationMembers(members);
+            groupManagement.setMembers(members);
+        }
+    }
+
     public void setConversationBlocked(long conversationId, boolean blocked) {
         chat.setConversationBlocked(conversationId, blocked);
     }
@@ -776,6 +812,25 @@ public final class MainFrame extends JFrame {
 
     public void setLoadOlderMessagesListener(LongConsumer listener) {
         chat.setLoadOlderListener(listener);
+    }
+
+    public void bindGlobalSearch(com.javachat.user.mock.MockChatStore store, GlobalMessageSearch.History history) {
+        conversations.bindSearch(store, history, hit -> {
+            openConversation(hit.chat());
+            if (hit.message() != null) chat.focusMessage(hit.message().id());
+        });
+    }
+
+    public void setMessageSearchListener(java.util.function.BiConsumer<Long, String> listener) {
+        chat.setSearchListener(listener);
+    }
+
+    public boolean isSearchingMessages(long conversationId) {
+        return chat.isSearching(conversationId);
+    }
+
+    public void setMessageSearchState(long conversationId, boolean loading, boolean failed) {
+        chat.setSearchState(conversationId, loading, failed);
     }
 
     public void setClearHistoryListener(LongConsumer listener) {
@@ -833,14 +888,50 @@ public final class MainFrame extends JFrame {
         groupManagement.setFriends(users);
     }
     public void setGroupUsers(List<User> users) { groupManagement.setUsers(users); }
-    public void setGroups(List<GroupDetails> groups) { groupManagement.setGroups(groups); }
-    public void setGroupMembers(List<ConversationMember> members) { groupManagement.setMembers(members); }
+    public void setChatUsers(List<User> users) { chat.setChatUsers(users); }
+    public void setGroups(List<GroupDetails> values) {
+        groups = List.copyOf(values);
+        if (groupManagement.getParent() == detail && !bindGroup()) closeGroupInfo();
+    }
+
+    private boolean bindGroup() {
+        GroupDetails group = groups.stream().filter(g -> g.conversationId() == chat.conversationId())
+                .findFirst().orElse(null);
+        groupManagement.setGroup(group);
+        return group != null;
+    }
+
+    private void fitGroupInfo() {
+        listCard.setVisible(groupManagement.getParent() != detail || listCard.getParent().getWidth() >= 1090);
+    }
+
+    private void closeGroupInfo() {
+        detail.remove(groupManagement);
+        listCard.setVisible(true);
+        detail.revalidate();
+        detail.repaint();
+    }
+
+    private void toggleGroupInfo() {
+        if (groupManagement.getParent() == detail) {
+            closeGroupInfo();
+        } else if (bindGroup()) {
+            detail.add(groupManagement, BorderLayout.EAST);
+            fitGroupInfo();
+            detail.revalidate();
+            detail.repaint();
+        }
+    }
+
+    public void setNicknameListener(Consumer<com.javachat.shared.dto.GroupDtos.NicknameRequest> listener) {
+        groupManagement.setNicknameListener(listener);
+    }
+
     public void setCreateGroupListener(Consumer<GroupCreateRequest> listener) { groupCreate.setCreateListener(listener); }
     public void setGroupCreatePending(String name) {
         groupCreate.setPending(name != null);
         conversations.setPendingGroup(name);
     }
-    public void setGroupSelectedListener(Consumer<Long> listener) { groupManagement.setGroupSelectedListener(listener); }
     public void setUpdateGroupListener(Consumer<GroupUpdateRequest> listener) { groupManagement.setUpdateListener(listener); }
     public void setRemoveGroupMemberListener(Consumer<MemberRemoveRequest> listener) { groupManagement.setRemoveListener(listener); }
     public void setMemberRoleListener(Consumer<MemberRoleUpdateRequest> listener) { groupManagement.setRoleListener(listener); }
@@ -855,6 +946,7 @@ public final class MainFrame extends JFrame {
 
     private void showDetail(JPanel panel) {
         conversations.clearSelection();
+        closeGroupInfo();
         detail.removeAll();
         detail.add(panel, BorderLayout.CENTER);
         detail.revalidate();
@@ -866,6 +958,12 @@ public final class MainFrame extends JFrame {
             showWelcome();
             return;
         }
+        if (chat.getParent() == detail && chat.conversationId() == item.conversation().id()) {
+            chat.refreshHeader(item);
+            openConversation.accept(item);
+            return;
+        }
+        closeGroupInfo();
         detail.removeAll();
         showChats();
         chat.setConversation(item);
@@ -876,6 +974,7 @@ public final class MainFrame extends JFrame {
     }
 
     private void showWelcome() {
+        closeGroupInfo();
         detail.removeAll();
         detail.add(emptyDetail("Chào mừng đến Java Chat", "Chọn một hội thoại để bắt đầu trò chuyện."),
                 BorderLayout.CENTER);

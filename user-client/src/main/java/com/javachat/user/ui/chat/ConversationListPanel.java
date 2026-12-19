@@ -2,6 +2,7 @@ package com.javachat.user.ui.chat;
 
 import com.javachat.shared.dto.ChatDtos.ConversationSummary;
 import com.javachat.shared.model.ConversationType;
+import com.javachat.shared.model.User;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -31,8 +32,10 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Font;
+import java.awt.FlowLayout;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GridBagLayout;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.FocusAdapter;
@@ -76,7 +79,7 @@ public final class ConversationListPanel extends JPanel {
             g.setColor(MUTED);
             g.setFont(getFont());
             var metrics = g.getFontMetrics();
-            g.drawString("Search conversations", getInsets().left,
+            g.drawString("Tìm hội thoại, tin nhắn", getInsets().left,
                     (getHeight() - metrics.getHeight()) / 2 + metrics.getAscent());
             g.dispose();
         }
@@ -85,15 +88,22 @@ public final class ConversationListPanel extends JPanel {
     private final PillButton unreadButton = new PillButton("Chưa đọc");
     private final JButton actionsButton = new RoundedActionButton();
     private final JLabel empty = new JLabel("Chưa có hội thoại", SwingConstants.CENTER);
+    private final JLabel recent = new JLabel("GẦN ĐÂY");
+    private final JButton clearSearch = new JButton("×");
+    private GlobalSearchResults global;
     private final JPanel center = new JPanel(new BorderLayout());
     private final JLabel pendingGroup = new JLabel();
+    private final JPanel onlineStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+    private final JScrollPane onlineScroll = new JScrollPane(onlineStrip,
+            ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER,
+            ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
     private PopupItem unreadItem;
     private boolean unreadOnly;
     private Consumer<ConversationSummary> selectionListener = ignored -> { };
     private boolean updatingConversations;
     private Runnable findPeopleListener = () -> { };
     private Runnable createGroupListener = () -> { };
-    private Runnable manageGroupListener = () -> { };
+    private Consumer<User> openOnlineFriend = ignored -> { };
 
     public ConversationListPanel() {
         super(new BorderLayout());
@@ -106,29 +116,24 @@ public final class ConversationListPanel extends JPanel {
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
         top.setBorder(BorderFactory.createEmptyBorder(24, 20, 10, 20));
 
-        JLabel heading = new JLabel("Messages");
+        JLabel heading = new JLabel("Tin nhắn");
         heading.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 22));
         heading.setForeground(INK);
         JPanel headingRow = new JPanel(new BorderLayout());
         headingRow.setOpaque(false);
         headingRow.setAlignmentX(LEFT_ALIGNMENT);
-        headingRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
+        headingRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
         headingRow.add(heading, BorderLayout.WEST);
-        actionsButton.setText("+");
-        actionsButton.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 19));
-        actionsButton.setForeground(Color.WHITE);
-        actionsButton.setBackground(BLUE);
-        actionsButton.setFocusPainted(false);
         actionsButton.setToolTipText("Mở các chức năng khác");
+        actionsButton.getAccessibleContext().setAccessibleName("Mở các chức năng khác");
         actionsButton.setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
-        actionsButton.setPreferredSize(new Dimension(36, 36));
+        actionsButton.setPreferredSize(new Dimension(42, 42));
         actionsButton.setBorder(BorderFactory.createEmptyBorder());
 
         // Rounded popup menu (replaces the default Swing JPopupMenu look).
         StyledPopup actions = new StyledPopup();
         actions.add(new PopupItem("Tìm người", () -> findPeopleListener.run()));
         actions.add(new PopupItem("Tạo nhóm chat", () -> createGroupListener.run()));
-        actions.add(new PopupItem("Quản lý nhóm chat", () -> manageGroupListener.run()));
         actions.add(new PopupSeparator());
         unreadItem = new PopupItem("Chỉ hiện chưa đọc", () -> { unreadOnly = !unreadOnly; refresh(); });
         actions.add(unreadItem);
@@ -167,13 +172,36 @@ public final class ConversationListPanel extends JPanel {
             }
         });
         searchBox.add(search, BorderLayout.CENTER);
+        clearSearch.setBorder(BorderFactory.createEmptyBorder(0, 5, 0, 0));
+        clearSearch.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 18));
+        clearSearch.setForeground(MUTED);
+        clearSearch.setToolTipText("Xóa tìm kiếm");
+        clearSearch.setContentAreaFilled(false);
+        clearSearch.setVisible(false);
+        clearSearch.addActionListener(e -> search.setText(""));
+        searchBox.add(clearSearch, BorderLayout.EAST);
+        search.addActionListener(e -> { if (searching()) global.openSelected(); });
+        search.registerKeyboardAction(e -> { if (searching()) global.focusFirst(); },
+                javax.swing.KeyStroke.getKeyStroke("DOWN"), WHEN_FOCUSED);
+        registerKeyboardAction(e -> search.setText(""), javax.swing.KeyStroke.getKeyStroke("ESCAPE"),
+                WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
         top.add(searchBox);
         top.add(Box.createVerticalStrut(15));
-        JLabel recent = new JLabel("RECENT");
         recent.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
         recent.setForeground(MUTED);
         recent.setAlignmentX(LEFT_ALIGNMENT);
         top.add(recent);
+        onlineStrip.setBackground(ChatTheme.MILK);
+        onlineStrip.setBorder(BorderFactory.createEmptyBorder(9, 0, 0, 0));
+        onlineScroll.setBorder(null);
+        onlineScroll.getViewport().setBackground(ChatTheme.MILK);
+        onlineScroll.setAlignmentX(LEFT_ALIGNMENT);
+        onlineScroll.setPreferredSize(new Dimension(260, 86));
+        onlineScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 86));
+        onlineScroll.getHorizontalScrollBar().setUnitIncrement(44);
+        onlineScroll.getHorizontalScrollBar().setPreferredSize(new Dimension(0, 7));
+        onlineScroll.setVisible(false);
+        top.add(onlineScroll);
         pendingGroup.setVisible(false);
         pendingGroup.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
         pendingGroup.setForeground(BLUE);
@@ -228,7 +256,89 @@ public final class ConversationListPanel extends JPanel {
         selectionListener = listener == null ? ignored -> { } : listener;
     }
 
+    public void setOpenOnlineFriendListener(Consumer<User> listener) {
+        openOnlineFriend = listener == null ? ignored -> { } : listener;
+    }
+
+    /** Show only friends currently online, below the recent conversations label. */
+    public void setOnlineFriends(List<User> users) {
+        onlineStrip.removeAll();
+        if (users != null) {
+            for (User user : users) {
+                if (user != null) onlineStrip.add(onlineFriendButton(user));
+            }
+        }
+        onlineScroll.setVisible(!searching() && onlineStrip.getComponentCount() > 0);
+        onlineScroll.getHorizontalScrollBar().setValue(0);
+        onlineStrip.revalidate();
+        onlineScroll.getParent().revalidate();
+        onlineScroll.getParent().repaint();
+    }
+
+    private JButton onlineFriendButton(User user) {
+        String name = user.displayName() != null && !user.displayName().isBlank()
+                ? user.displayName() : user.username() != null && !user.username().isBlank()
+                ? user.username() : "Người dùng " + user.id();
+        JButton button = new JButton();
+        button.setLayout(new BorderLayout(0, 3));
+        button.setPreferredSize(new Dimension(60, 66));
+        button.setBorder(BorderFactory.createEmptyBorder());
+        button.setOpaque(false);
+        button.setContentAreaFilled(false);
+        button.setFocusPainted(false);
+        button.setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+        button.setToolTipText(name + " · đang online");
+        button.getAccessibleContext().setAccessibleName("Nhắn tin cho " + name + ", đang online");
+        button.putClientProperty("onlineFriend.userId", user.id());
+        button.addActionListener(event -> openOnlineFriend.accept(user));
+        OnlinePortrait portrait = new OnlinePortrait();
+        portrait.add(new ChatPanel.SenderAvatar(name, user.avatarUrl(), 42));
+        button.add(portrait, BorderLayout.NORTH);
+        JLabel label = new JLabel(name.length() > 9 ? name.substring(0, 8) + "…" : name,
+                SwingConstants.CENTER);
+        label.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 10));
+        label.setForeground(INK);
+        button.add(label, BorderLayout.SOUTH);
+        return button;
+    }
+
+    private static final class OnlinePortrait extends JPanel {
+        OnlinePortrait() {
+            super(new GridBagLayout());
+            setOpaque(false);
+            setPreferredSize(new Dimension(42, 42));
+        }
+
+        @Override
+        protected void paintChildren(Graphics graphics) {
+            super.paintChildren(graphics);
+            Graphics2D g = aa(graphics);
+            int x = (getWidth() - 42) / 2 + 31;
+            int y = (getHeight() - 42) / 2 + 31;
+            g.setColor(ChatTheme.MILK);
+            g.fillOval(x - 2, y - 2, 15, 15);
+            g.setColor(new Color(46, 175, 98));
+            g.fillOval(x, y, 11, 11);
+            g.dispose();
+        }
+    }
+
+    void bindSearch(com.javachat.user.mock.MockChatStore store, GlobalMessageSearch.History history,
+                    Consumer<GlobalMessageSearch.Hit> open) {
+        global = new GlobalSearchResults(hit -> {
+            search.setText("");
+            open.accept(hit);
+        });
+        global.bind(store, history);
+        if (searching()) refresh();
+    }
+
+    private boolean searching() {
+        return global != null && !search.getText().isBlank();
+    }
+
     public boolean selectConversation(long conversationId) {
+        if (searching()) search.setText("");
         boolean visible = false;
         for (int i = 0; i < model.size(); i++) {
             if (model.get(i).conversation().id() == conversationId) {
@@ -260,10 +370,6 @@ public final class ConversationListPanel extends JPanel {
         createGroupListener = listener == null ? () -> { } : listener;
     }
 
-    public void setManageGroupListener(Runnable listener) {
-        manageGroupListener = listener == null ? () -> { } : listener;
-    }
-
     public void clearSelection() {
         list.clearSelection();
     }
@@ -276,23 +382,12 @@ public final class ConversationListPanel extends JPanel {
 
     public void setConversations(List<ConversationSummary> conversations) {
         long selectedId = list.getSelectedValue() == null ? -1 : list.getSelectedValue().conversation().id();
-        updatingConversations = true;
-        try {
-            all.clear();
-            if (conversations != null) {
-                all.addAll(conversations.stream().filter(item -> item != null && item.conversation() != null).toList());
-            }
-            all.sort(Comparator.comparing(ConversationListPanel::activity, Comparator.nullsLast(Comparator.reverseOrder())));
-            refresh();
-            for (int i = 0; i < model.size(); i++) {
-                if (model.get(i).conversation().id() == selectedId) {
-                    list.setSelectedIndex(i);
-                    break;
-                }
-            }
-        } finally {
-            updatingConversations = false;
+        all.clear();
+        if (conversations != null) {
+            all.addAll(conversations.stream().filter(item -> item != null && item.conversation() != null).toList());
         }
+        all.sort(Comparator.comparing(ConversationListPanel::activity, Comparator.nullsLast(Comparator.reverseOrder())));
+        refresh();
         if (list.getSelectedValue() != null) selectionListener.accept(list.getSelectedValue());
         else if (selectedId >= 0 && all.stream().noneMatch(item -> item.conversation().id() == selectedId))
             selectionListener.accept(null);
@@ -305,17 +400,41 @@ public final class ConversationListPanel extends JPanel {
     }
 
     private void refresh() {
-        String query = search.getText().strip().toLowerCase(Locale.ROOT);
-        model.clear();
-        renderer.hoverIndex = -1;
-        for (ConversationSummary item : all) {
-            if (unreadOnly && item.unreadCount() <= 0) continue;
-            if (title(item).toLowerCase(Locale.ROOT).contains(query)
-                    || preview(item).toLowerCase(Locale.ROOT).contains(query)) model.addElement(item);
+        boolean searching = searching();
+        clearSearch.setVisible(!search.getText().isEmpty());
+        onlineScroll.setVisible(!searching && onlineStrip.getComponentCount() > 0);
+        recent.setVisible(!searching);
+        String query = global == null ? search.getText().strip().toLowerCase(Locale.ROOT) : "";
+        long selected = list.getSelectedValue() == null ? -1 : list.getSelectedValue().conversation().id();
+        updatingConversations = true;
+        try {
+            model.clear();
+            renderer.hoverIndex = -1;
+            for (ConversationSummary item : all) {
+                if (unreadOnly && item.unreadCount() <= 0) continue;
+                if (query.isEmpty() || title(item).toLowerCase(Locale.ROOT).contains(query)
+                        || preview(item).toLowerCase(Locale.ROOT).contains(query)) {
+                    model.addElement(item);
+                    if (item.conversation().id() == selected) list.setSelectedIndex(model.size() - 1);
+                }
+            }
+        } finally {
+            updatingConversations = false;
         }
         allButton.setActive(!unreadOnly);
         unreadButton.setActive(unreadOnly);
         if (unreadItem != null) unreadItem.setChecked(unreadOnly);
+        if (searching) {
+            if (global.getParent() != center) {
+                center.removeAll();
+                center.add(global, BorderLayout.CENTER);
+            }
+            global.search(search.getText(), java.util.Collections.list(model.elements()));
+            center.revalidate();
+            center.repaint();
+            return;
+        }
+        if (global != null) global.search("", List.of());
         center.removeAll();
         if (model.isEmpty()) {
             empty.setText(all.isEmpty() ? "Chưa có hội thoại"
@@ -374,7 +493,7 @@ public final class ConversationListPanel extends JPanel {
     }
 
     /** Slim, rounded, track-less vertical scrollbar. */
-    private static void thinScroll(JScrollPane pane) {
+    static void thinScroll(JScrollPane pane) {
         pane.setBorder(null);
         pane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         JScrollBar bar = pane.getVerticalScrollBar();
@@ -522,6 +641,13 @@ public final class ConversationListPanel extends JPanel {
     // ------------------------------------------------------------------
 
     /** Compact initials avatar shared with the chat header. */
+    static JPanel avatar(ConversationSummary item, int size) {
+        boolean group = item.conversation().type() == ConversationType.GROUP;
+        if (item.avatarUrl() != null && !item.avatarUrl().isBlank())
+            return new ChatPanel.SenderAvatar(title(item), item.avatarUrl(), size);
+        return new Avatar(title(item), group, size);
+    }
+
     static final class Avatar extends JPanel {
         private final String initials;
         private final boolean group;
@@ -618,7 +744,7 @@ public final class ConversationListPanel extends JPanel {
             snippet.setText(clip(preview(item), 29));
             timestamp.setText(time(item));
             avatarSlot.removeAll();
-            avatarSlot.add(new Avatar(title, item.conversation().type() == ConversationType.GROUP, 40),
+            avatarSlot.add(avatar(item, 40),
                     BorderLayout.CENTER);
             int unread = Math.max(0, item.unreadCount());
             badge.setText(unread > 99 ? "99+" : Integer.toString(unread));
@@ -676,6 +802,9 @@ public final class ConversationListPanel extends JPanel {
 
     private static final class RoundedActionButton extends JButton {
         RoundedActionButton() {
+            setBorderPainted(false);
+            setFocusPainted(false);
+            setRolloverEnabled(true);
             setContentAreaFilled(false);
             setOpaque(false);
         }
@@ -683,10 +812,31 @@ public final class ConversationListPanel extends JPanel {
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(getModel().isRollover() ? ChatTheme.TEAL_DARK : ChatTheme.TEAL);
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+            boolean pressed = getModel().isPressed();
+            boolean hover = getModel().isRollover();
+            int size = Math.min(getWidth(), getHeight()) - 4;
+            int x = (getWidth() - size) / 2;
+            int y = (getHeight() - size) / 2;
+            g.setColor(new Color(20, 90, 82, hover ? 45 : 28));
+            g.fillRoundRect(x, y + 3, size, size - 1, 15, 15);
+            g.setPaint(new java.awt.GradientPaint(x, y,
+                    hover ? new Color(48, 186, 169) : new Color(62, 194, 176),
+                    x + size, y + size, pressed ? new Color(20, 105, 101) : ChatTheme.TEAL_DARK));
+            g.fillRoundRect(x, y, size, size, 15, 15);
+            g.setColor(new Color(255, 255, 255, 70));
+            g.drawRoundRect(x + 1, y + 1, size - 3, size - 3, 13, 13);
+            g.setColor(Color.WHITE);
+            g.setStroke(new BasicStroke(2.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            int cx = getWidth() / 2;
+            int cy = getHeight() / 2 - (pressed ? -1 : 0);
+            g.drawLine(cx - 6, cy, cx + 6, cy);
+            g.drawLine(cx, cy - 6, cx, cy + 6);
+            if (hasFocus()) {
+                g.setColor(ChatTheme.INK);
+                g.setStroke(new BasicStroke(2f));
+                g.drawRoundRect(x - 2, y - 2, size + 4, size + 4, 18, 18);
+            }
             g.dispose();
-            super.paintComponent(graphics);
         }
     }
 

@@ -2,6 +2,7 @@ package com.javachat.user;
 
 import com.javachat.shared.dto.AuthDtos.PresenceChangedEvent;
 import com.javachat.shared.dto.ChatDtos.MessageSendRequest;
+import com.javachat.shared.dto.ChatDtos.ConversationReadEvent;
 import com.javachat.shared.dto.FriendDtos.FriendListResponse;
 import com.javachat.shared.dto.FriendDtos.FriendRequestDecision;
 import com.javachat.shared.json.ProtocolJson;
@@ -191,8 +192,12 @@ public final class UserClientApp {
         var groupRequestIds = new java.util.concurrent.ConcurrentHashMap<
                 com.javachat.shared.dto.GroupDtos.GroupCreateRequest, java.util.UUID>();
         frame.setCurrentUserId(initial.currentUserId());
-        frame.setGroupSelectedListener(id ->
-                frame.setGroupMembers(current.get().groupMembers(id)));
+        frame.bindGlobalSearch(initial, api == null ? null : api::messageHistory);
+        frame.setNicknameListener(request -> runRemote(frame, api, current, () -> {
+            api.post("/api/groups/nickname", Map.of("conversationId", request.conversationId(),
+                    "userId", request.userId(), "nickname", request.nickname()));
+            return null;
+        }));
         Consumer<User> openDirectChat = user -> {
             if (api == null) {
                 var conversation = current.get().openDirect(user.id());
@@ -301,7 +306,9 @@ public final class UserClientApp {
             frame.setHistoryLoadState(conversationId, current.get().hasOlderHistory(conversationId),
                     loadingHistory.contains(conversationId), failedHistory.contains(conversationId));
             frame.setMessages(conversationId, current.get().messages(conversationId));
-            frame.setConversationBlocked(conversationId, current.get().isBlockedDirect(conversationId));
+            frame.setConversationMembers(conversationId, current.get().conversationMembers(conversationId));
+            frame.setConversationBlocked(conversationId, current.get().isBlockedDirect(conversationId) || current.get().isArchivedGroup(conversationId));
+            markReadIfVisible(frame, api, current);
         });
         frame.setLoadOlderMessagesListener(conversationId -> {
             if (!current.get().hasOlderHistory(conversationId)
@@ -321,12 +328,23 @@ public final class UserClientApp {
                 if (error != null) {
                     failedHistory.add(conversationId);
                     frame.setHistoryLoadState(conversationId, true, false, true);
+                    if (frame.isSearchingMessages(conversationId))
+                        frame.setMessageSearchState(conversationId, false, true);
                     return;
                 }
                 current.get().addHistoryPage(conversationId, page.messages(), page.hasMore());
                 frame.setHistoryPage(conversationId, current.get().messages(conversationId),
                         current.get().hasOlderHistory(conversationId));
+                if (frame.isSearchingMessages(conversationId))
+                    loadSearchHistory(frame, api, current, loadingHistory, conversationId);
             }));
+        });
+        frame.setMessageSearchListener((conversationId, query) -> {
+            if (query.isBlank()) {
+                frame.setMessageSearchState(conversationId, false, false);
+            } else {
+                loadSearchHistory(frame, api, current, loadingHistory, conversationId);
+            }
         });
 
         frame.setRespondFriendRequestListener(request -> {
@@ -411,9 +429,13 @@ public final class UserClientApp {
         });
         frame.setUpdateGroupListener(request -> {
             runRemote(frame, api, current, () -> {
-                api.post("/api/groups/update", Map.of(
-                        "conversationId", request.conversationId(), "name", request.name(),
-                        "description", request.description()));
+                if (request.avatarUrl() != null) {
+                    api.post("/api/groups/avatar", Map.of("conversationId", request.conversationId(),
+                            "avatarUrl", request.avatarUrl()));
+                } else {
+                    api.post("/api/groups/update", Map.of(
+                            "conversationId", request.conversationId(), "name", request.name()));
+                }
                 return null;
             });
         });
@@ -422,7 +444,9 @@ public final class UserClientApp {
                 var body = new LinkedHashMap<String, Object>();
                 body.put("conversationId", request.conversationId());
                 body.put("userId", request.userId());
-                if (request.userId() != current.get().currentUserId()) {
+                if (request.userId() == current.get().currentUserId()) {
+                    body.put("silent", request.silent());
+                } else {
                     body.put("rotation", api.prepareRotation(request.conversationId(), null, request.userId()));
                 }
                 api.post("/api/groups/remove-member", body);
@@ -503,6 +527,10 @@ public final class UserClientApp {
                         if (!frame.isDisplayable()) return;
                         if (current.get().recordLiveMessage(message)) {
                             refreshLiveMessages(frame, current.get());
+                            if (frame.activeConversationId() == message.conversationId()
+                                    && message.senderId() != null
+                                    && message.senderId() != current.get().currentUserId())
+                                markReadIfVisible(frame, api, current);
                         } else {
                             CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current))
                                     .exceptionally(error -> {
@@ -518,8 +546,15 @@ public final class UserClientApp {
                         current.get().recallMessagesLocal(recalled.messageIds());
                         refreshLiveMessages(frame, current.get());
                     });
+                } else if (event.type() == MessageType.MESSAGE_READ_EVENT) {
+                    ConversationReadEvent read = ProtocolJson.payload(event.payload(), ConversationReadEvent.class);
+                    SwingUtilities.invokeLater(() -> {
+                        if (frame.isDisplayable() && current.get().applyConversationRead(read))
+                            refreshLiveMessages(frame, current.get());
+                    });
                 } else if (event.type() == MessageType.FRIEND_REQUEST_RECEIVED_EVENT
                         || event.type() == MessageType.FRIEND_REQUEST_UPDATED_EVENT
+                        || event.type() == MessageType.GROUP_UPDATED_EVENT
                         || event.type() == MessageType.GROUP_CREATED_EVENT
                         || event.type() == MessageType.GROUP_MEMBER_ADDED_EVENT
                         || event.type() == MessageType.GROUP_MEMBER_REMOVED_EVENT) {
@@ -580,7 +615,45 @@ public final class UserClientApp {
                     events.close();
                 }
             });
-        refresh(frame, initial);
+        refreshSnapshot(frame, initial);
+    }
+
+    /** Keep loading older pages while a text search is open; matching runs on decrypted client messages. */
+    private static void loadSearchHistory(MainFrame frame, LiveApiClient api,
+                                          AtomicReference<MockChatStore> current,
+                                          Set<Long> loadingHistory, long conversationId) {
+        if (!frame.isSearchingMessages(conversationId)) return;
+        if (api == null || !current.get().hasOlderHistory(conversationId)) {
+            frame.setMessageSearchState(conversationId, false, false);
+            return;
+        }
+        frame.setMessageSearchState(conversationId, true, false);
+        if (!loadingHistory.add(conversationId)) return;
+        Long beforeId = current.get().oldestMessageId(conversationId);
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return api.messageHistory(conversationId, beforeId, 100);
+            } catch (java.io.IOException error) {
+                throw new CompletionException(error);
+            }
+        }).whenComplete((page, error) -> SwingUtilities.invokeLater(() -> {
+            loadingHistory.remove(conversationId);
+            if (!frame.isDisplayable()) return;
+            if (error != null) {
+                frame.setMessageSearchState(conversationId, false, true);
+                return;
+            }
+            current.get().addHistoryPage(conversationId, page.messages(), page.hasMore());
+            frame.setHistoryPage(conversationId, current.get().messages(conversationId),
+                    current.get().hasOlderHistory(conversationId));
+            if (frame.isSearchingMessages(conversationId))
+                loadSearchHistory(frame, api, current, loadingHistory, conversationId);
+        }));
+    }
+
+    private static void refreshSnapshot(MainFrame frame, MockChatStore store) {
+        frame.setOnlineUserIds(store.friendList().onlineFriendIds());
+        refresh(frame, store);
     }
 
     private static void refresh(MainFrame frame, MockChatStore store) {
@@ -590,14 +663,16 @@ public final class UserClientApp {
         frame.setPendingFriendIds(store.pendingFriendIds());
         frame.setIncomingFriendIds(store.friendList().incomingRequests().stream()
                 .map(request -> request.requesterId()).collect(java.util.stream.Collectors.toSet()));
-        frame.setFriendList(store.friendList());
+        frame.updateFriendLists(store.friendList());
         frame.setFriendRequestUsers(store.requestUsers());
         frame.setGroupCandidates(store.friendList().friends());
         frame.setGroupUsers(store.allUsers());
+        frame.setChatUsers(store.allUsers());
         frame.setGroups(store.myGroups());
+        frame.setConversationMembers(frame.activeConversationId(), store.conversationMembers(frame.activeConversationId()));
         frame.setConversations(store.conversationSummaries());
         long activeConversationId = frame.activeConversationId();
-        frame.setConversationBlocked(activeConversationId, store.isBlockedDirect(activeConversationId));
+        frame.setConversationBlocked(activeConversationId, store.isBlockedDirect(activeConversationId) || store.isArchivedGroup(activeConversationId));
     }
 
     private static void runRemote(MainFrame frame, LiveApiClient api,
@@ -643,7 +718,7 @@ public final class UserClientApp {
                 return;
             }
             current.get().mergeLiveSnapshot(result.store());
-            refresh(frame, current.get());
+            refreshSnapshot(frame, current.get());
             afterRefresh.run();
             if (result.conversationId() != null) {
                 var conversation = current.get().conversationSummaries().stream()
@@ -707,8 +782,9 @@ public final class UserClientApp {
             SwingUtilities.invokeLater(() -> {
                 if (!frame.isDisplayable()) return;
                 current.get().mergeLiveSnapshot(latest);
-                refresh(frame, current.get());
+                refreshSnapshot(frame, current.get());
                 refreshLiveMessages(frame, current.get());
+                markReadIfVisible(frame, api, current);
             });
         } catch (java.io.IOException error) {
             throw new CompletionException(error);
@@ -720,8 +796,36 @@ public final class UserClientApp {
         long conversationId = frame.activeConversationId();
         if (conversationId > 0) {
             frame.setMessages(conversationId, store.messages(conversationId));
-            frame.setConversationBlocked(conversationId, store.isBlockedDirect(conversationId));
+            frame.setConversationMembers(conversationId, store.conversationMembers(conversationId));
+            frame.setConversationBlocked(conversationId, store.isBlockedDirect(conversationId) || store.isArchivedGroup(conversationId));
         }
+    }
+
+    private static void markReadIfVisible(MainFrame frame, LiveApiClient api,
+                                          AtomicReference<MockChatStore> current) {
+        long conversationId = frame.activeConversationId();
+        if (api == null || conversationId <= 0 || current.get().isArchivedGroup(conversationId)) return;
+        Long messageId = current.get().latestVisibleMessageId(conversationId);
+        if (messageId == null) return;
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return api.post("/api/conversations/read", Map.of(
+                        "conversationId", conversationId, "messageId", messageId));
+            } catch (java.io.IOException error) {
+                throw new CompletionException(error);
+            }
+        }).whenComplete((payload, error) -> SwingUtilities.invokeLater(() -> {
+            if (!frame.isDisplayable()) return;
+            if (error != null) {
+                System.err.println("Read receipt failed: " + error.getMessage());
+                return;
+            }
+            ConversationReadEvent read = new ConversationReadEvent(conversationId,
+                    current.get().currentUserId(), messageId,
+                    Instant.parse(String.valueOf(payload.get("lastReadAt"))),
+                    ((Number) payload.get("unreadCount")).intValue());
+            if (current.get().applyConversationRead(read)) refreshLiveMessages(frame, current.get());
+        }));
     }
 
     private static void showError(MainFrame frame, String message, Throwable error) {

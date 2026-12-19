@@ -115,6 +115,13 @@ public final class EChatDialog {
         if (!confirmation) dialog.getRootPane().setDefaultButton(action);
         card.add(actions, BorderLayout.SOUTH);
 
+        showModal(dialog, parent, card);
+        return accepted[0];
+    }
+
+    /** Shared shape, keyboard dismissal and backdrop for custom forms. */
+    public static void showModal(JDialog dialog, Component parent, JPanel card) {
+        Window owner = dialog.getOwner();
         dialog.setContentPane(card);
         dialog.getRootPane().registerKeyboardAction(event -> dialog.dispose(),
                 KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
@@ -147,7 +154,6 @@ public final class EChatDialog {
                 layers.repaint();
             }
         }
-        return accepted[0];
     }
 
     private static final class Backdrop extends JComponent {
