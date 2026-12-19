@@ -8,6 +8,7 @@ import com.javachat.shared.model.ChatMessage;
 import com.javachat.shared.model.ChatMessageStatus;
 import com.javachat.shared.model.ChatMessageType;
 import com.javachat.shared.model.ConversationType;
+import com.javachat.shared.model.ConversationMember;
 import com.javachat.shared.model.MessageAttachment;
 import com.javachat.shared.model.User;
 import com.javachat.user.ui.ActionButton;
@@ -133,6 +134,8 @@ public final class ChatPanel extends JPanel {
     private final JButton loadOlder = new JButton("Tải tin nhắn cũ");
     private final JLabel empty = new JLabel("Chưa có tin nhắn. Hãy bắt đầu cuộc trò chuyện!", SwingConstants.CENTER);
     private final List<ChatMessage> messages = new ArrayList<>();
+    private List<ConversationMember> conversationMembers = List.of();
+    private Map<Long, List<Long>> readMarkers = Map.of();
     private final Map<Long, String> senderNames = new HashMap<>();
     private final Map<Long, String> senderAvatarUrls = new HashMap<>();
     private final java.util.Set<Long> selectedMessageIds = new java.util.LinkedHashSet<>();
@@ -381,6 +384,7 @@ public final class ChatPanel extends JPanel {
             selectedMessageIds.clear();
             updateSelectionBar();
             messages.clear();
+            conversationMembers = List.of();
             freshIds.clear();
             animatedPending.clear();
             hasOlderHistory = false;
@@ -412,6 +416,13 @@ public final class ChatPanel extends JPanel {
         replaceMessages(history);
         if (nearBottom) renderMessages();
         else renderPreservingPosition();
+    }
+
+    public void setConversationMembers(List<ConversationMember> members) {
+        List<ConversationMember> next = members == null ? List.of() : List.copyOf(members);
+        if (conversationMembers.equals(next)) return;
+        conversationMembers = next;
+        if (conversation != null) renderPreservingPosition();
     }
 
     public void setOlderMessages(List<ChatMessage> history) {
@@ -777,6 +788,7 @@ public final class ChatPanel extends JPanel {
     private void renderMessages(boolean scrollToBottom) {
         messageList.removeAll();
         messageRows.clear();
+        readMarkers = buildReadMarkers();
         if (hasOlderHistory || historyLoading) {
             loadOlder.setText(historyLoading ? "Đang tải tin nhắn cũ..."
                     : historyLoadFailed ? "Tải thất bại – thử lại" : "Tải tin nhắn cũ");
@@ -859,13 +871,57 @@ public final class ChatPanel extends JPanel {
         return row;
     }
 
+    private Map<Long, List<Long>> buildReadMarkers() {
+        Map<Long, List<Long>> markers = new HashMap<>();
+        for (ConversationMember reader : conversationMembers) {
+            if (reader.leftAt() != null || reader.lastReadAt() == null) continue;
+            ChatMessage latestViewed = null;
+            for (ChatMessage message : messages) {
+                if (message.createdAt() == null || message.createdAt().isAfter(reader.lastReadAt())
+                        || message.senderId() == null || message.senderId() == reader.userId()) continue;
+                if (reader.userId() != currentUserId && message.senderId() != currentUserId) continue;
+                latestViewed = message;
+            }
+            if (latestViewed != null) {
+                markers.computeIfAbsent(latestViewed.id(), ignored -> new ArrayList<>())
+                        .add(reader.userId());
+            }
+        }
+        return markers;
+    }
+
+    private JPanel readReceiptAvatars(List<Long> readers) {
+        JPanel avatars = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 0));
+        avatars.setOpaque(false);
+        for (long userId : readers.subList(0, Math.min(4, readers.size()))) {
+            String name = senderNames.getOrDefault(userId,
+                    userId == currentUserId ? "Bạn" : "Thành viên #" + userId);
+            SenderAvatar avatar = new SenderAvatar(name, senderAvatarUrls.get(userId), 20);
+            avatar.setToolTipText(name + " đã xem");
+            avatar.getAccessibleContext().setAccessibleName(name + " đã xem tin nhắn");
+            avatar.putClientProperty("readReceipt.userId", userId);
+            avatars.add(avatar);
+        }
+        if (readers.size() > 4) {
+            JLabel more = new JLabel("+" + (readers.size() - 4));
+            more.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
+            more.setForeground(ChatTheme.TEAL_DARK);
+            more.setToolTipText("Thêm " + (readers.size() - 4) + " người đã xem");
+            avatars.add(more);
+        }
+        return avatars;
+    }
+
     private JPanel messageRow(ChatMessage message) {
         boolean own = message.senderId() != null && message.senderId() == currentUserId;
         boolean system = message.messageType() == ChatMessageType.SYSTEM;
-        JPanel row = new JPanel(new FlowLayout(system ? FlowLayout.CENTER
+        JPanel row = new JPanel(new BorderLayout());
+        JPanel contentRow = new JPanel(new FlowLayout(system ? FlowLayout.CENTER
                 : own ? FlowLayout.RIGHT : FlowLayout.LEFT, 0, 0));
         row.setOpaque(false);
         row.setAlignmentX(LEFT_ALIGNMENT);
+        contentRow.setOpaque(false);
+        row.add(contentRow, BorderLayout.NORTH);
         if (selectingMessages) {
             javax.swing.JCheckBox select = new javax.swing.JCheckBox();
             select.setOpaque(false);
@@ -880,14 +936,14 @@ public final class ChatPanel extends JPanel {
                 else selectedMessageIds.remove(message.id());
                 updateSelectionBar();
             });
-            row.add(select);
+            contentRow.add(select);
         }
         if (system) {
             JLabel label = new JLabel(content(message));
             label.putClientProperty("html.disable", true);
             label.setForeground(MUTED);
             label.setFont(new Font(Font.SANS_SERIF, Font.ITALIC, 12));
-            row.add(label);
+            contentRow.add(label);
             return row;
         }
         boolean hasFile = message.status() != ChatMessageStatus.DELETED
@@ -939,15 +995,23 @@ public final class ChatPanel extends JPanel {
             avatarSlot.add(new SenderAvatar(name, senderAvatarUrls.get(message.senderId())), BorderLayout.SOUTH);
             pair.add(avatarSlot, BorderLayout.WEST);
             pair.add(messageContent, BorderLayout.CENTER);
-            row.add(pair);
+            contentRow.add(pair);
         } else {
-            row.add(messageContent);
+            contentRow.add(messageContent);
+        }
+        List<Long> readers = readMarkers.get(message.id());
+        if (readers != null && !readers.isEmpty()) {
+            JPanel receiptRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+            receiptRow.setOpaque(false);
+            receiptRow.setBorder(BorderFactory.createEmptyBorder(4, 0, 0, 0));
+            receiptRow.add(readReceiptAvatars(readers));
+            row.add(receiptRow, BorderLayout.SOUTH);
         }
         return row;
     }
 
-    private static final class SenderAvatar extends JPanel {
-        private static final int SIZE = 30;
+    static final class SenderAvatar extends JPanel {
+        private static final int IMAGE_SIZE = 30;
         private static final Color[] COLORS = {
                 new Color(66, 156, 147), new Color(170, 143, 102),
                 new Color(91, 142, 162), new Color(152, 126, 160)
@@ -955,16 +1019,22 @@ public final class ChatPanel extends JPanel {
         private static final Map<String, CompletableFuture<BufferedImage>> IMAGES = new ConcurrentHashMap<>();
         private final String initials;
         private final Color color;
+        private final int size;
         private BufferedImage image;
 
         SenderAvatar(String name, String url) {
+            this(name, url, IMAGE_SIZE);
+        }
+
+        SenderAvatar(String name, String url, int size) {
+            this.size = size;
             String[] words = name.strip().split("\\s+");
             initials = words.length > 1
                     ? (words[0].substring(0, 1) + words[words.length - 1].substring(0, 1)).toUpperCase(Locale.ROOT)
                     : name.substring(0, 1).toUpperCase(Locale.ROOT);
             color = COLORS[Math.floorMod(name.hashCode(), COLORS.length)];
             setOpaque(false);
-            setPreferredSize(new Dimension(SIZE, SIZE));
+            setPreferredSize(new Dimension(size, size));
             setToolTipText(name);
             getAccessibleContext().setAccessibleName("Ảnh đại diện của " + name);
             if (url != null && isHttpUrl(url)) {
@@ -995,13 +1065,15 @@ public final class ChatPanel extends JPanel {
                 try (var input = connection.getInputStream()) {
                     BufferedImage source = ImageIO.read(input);
                     if (source == null) return null;
-                    BufferedImage thumbnail = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
+                    BufferedImage thumbnail = new BufferedImage(IMAGE_SIZE, IMAGE_SIZE, BufferedImage.TYPE_INT_ARGB);
                     Graphics2D g = thumbnail.createGraphics();
                     g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                    double scale = Math.max((double) SIZE / source.getWidth(), (double) SIZE / source.getHeight());
+                    double scale = Math.max((double) IMAGE_SIZE / source.getWidth(),
+                            (double) IMAGE_SIZE / source.getHeight());
                     int width = (int) Math.ceil(source.getWidth() * scale);
                     int height = (int) Math.ceil(source.getHeight() * scale);
-                    g.drawImage(source, (SIZE - width) / 2, (SIZE - height) / 2, width, height, null);
+                    g.drawImage(source, (IMAGE_SIZE - width) / 2, (IMAGE_SIZE - height) / 2,
+                            width, height, null);
                     g.dispose();
                     return thumbnail;
                 }
@@ -1013,18 +1085,18 @@ public final class ChatPanel extends JPanel {
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = aa(graphics);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            Ellipse2D circle = new Ellipse2D.Double(0, 0, SIZE, SIZE);
+            Ellipse2D circle = new Ellipse2D.Double(0, 0, size, size);
             if (image == null) {
                 g.setColor(color);
                 g.fill(circle);
                 g.setColor(Color.WHITE);
-                g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
+                g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(8, size / 3)));
                 var metrics = g.getFontMetrics();
-                g.drawString(initials, (SIZE - metrics.stringWidth(initials)) / 2,
-                        (SIZE - metrics.getHeight()) / 2 + metrics.getAscent());
+                g.drawString(initials, (size - metrics.stringWidth(initials)) / 2,
+                        (size - metrics.getHeight()) / 2 + metrics.getAscent());
             } else {
                 g.setClip(circle);
-                g.drawImage(image, 0, 0, null);
+                g.drawImage(image, 0, 0, size, size, null);
             }
             g.dispose();
         }

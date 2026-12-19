@@ -1,5 +1,7 @@
 package com.javachat.server.database;
 
+import com.javachat.shared.json.Json;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -242,6 +244,71 @@ public final class ChatRepository {
                 throw new IllegalArgumentException("Conversation unavailable");
         }
     }
+
+    /** Mark only messages through a message the client actually displayed. */
+    public ReadUpdate markConversationRead(long conversationId, long messageId) throws SQLException {
+        if (conversationId <= 0 || messageId <= 0)
+            throw new IllegalArgumentException("Invalid conversation or message");
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                List<Map<String, Object>> visible = rows(connection, """
+                        SELECT m.created_at FROM public.messages m
+                        JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
+                        WHERE m.id = ? AND m.conversation_id = ? AND cm.user_id = ?
+                          AND cm.left_at IS NULL AND m.id > cm.cleared_through_message_id
+                          AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                              WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                        """ + VISIBLE_MESSAGE, messageId, conversationId, currentUserId);
+                if (visible.isEmpty()) throw new IllegalArgumentException("Message is unavailable");
+                Instant watermark = Instant.parse((String) visible.getFirst().get("created_at"));
+                java.sql.Timestamp timestamp = java.sql.Timestamp.from(watermark);
+                boolean changed = execute(connection, """
+                        UPDATE public.conversation_members SET last_read_at = ?
+                        WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL
+                          AND (last_read_at IS NULL OR last_read_at < ?)
+                        """, timestamp, conversationId, currentUserId, timestamp) == 1;
+                if (changed) execute(connection, """
+                        INSERT INTO public.message_reads (message_id, user_id, read_at)
+                        SELECT m.id, ?, CURRENT_TIMESTAMP(3)
+                        FROM public.messages m
+                        JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
+                        WHERE m.conversation_id = ? AND cm.user_id = ?
+                          AND (m.created_at, m.id) <= (?, ?)
+                          AND m.id > cm.cleared_through_message_id
+                          AND m.sender_id IS NOT NULL AND m.sender_id <> ?
+                          AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                              WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                        """ + VISIBLE_MESSAGE + " ON CONFLICT (message_id, user_id) DO NOTHING",
+                        currentUserId, conversationId, currentUserId, timestamp, messageId, currentUserId);
+                int unreadCount = ((Number) rows(connection, """
+                        SELECT COUNT(*) AS unread_count FROM public.messages m
+                        JOIN public.conversation_members cm ON cm.conversation_id = m.conversation_id
+                        WHERE m.conversation_id = ? AND cm.user_id = ? AND cm.left_at IS NULL
+                          AND m.id > cm.cleared_through_message_id
+                          AND m.sender_id IS NOT NULL AND m.sender_id <> ?
+                          AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
+                          AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
+                              WHERE h.message_id = m.id AND h.user_id = cm.user_id)
+                        """ + VISIBLE_MESSAGE, conversationId, currentUserId, currentUserId)
+                        .getFirst().get("unread_count")).intValue();
+                if (changed) rows(connection, "SELECT pg_notify('chat_read_events', ?)",
+                        Json.stringify(Map.of("conversationId", conversationId, "userId", currentUserId,
+                                "messageId", messageId, "lastReadAt", watermark.toString(),
+                                "unreadCount", unreadCount)));
+                Set<Long> recipients = changed ? conversationMemberIds(connection, conversationId) : Set.of();
+                connection.commit();
+                return new ReadUpdate(conversationId, currentUserId, messageId, watermark,
+                        unreadCount, changed, recipients);
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    public record ReadUpdate(long conversationId, long userId, long messageId, Instant lastReadAt,
+                             int unreadCount, boolean changed, Set<Long> recipients) { }
 
     public void hideMessages(long conversationId, List<Long> messageIds) throws SQLException {
         List<Long> ids = checkedMessageIds(messageIds);

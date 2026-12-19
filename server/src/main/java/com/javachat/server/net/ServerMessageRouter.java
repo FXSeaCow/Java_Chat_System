@@ -233,6 +233,19 @@ public final class ServerMessageRouter implements TcpServer.RequestHandler {
                             .filter(recipient -> recipient != userId)
                             .collect(java.util.stream.Collectors.toSet())));
         }
+        if (type == MessageType.MESSAGE_READ_REQUEST) {
+            long messageId = ProtocolJson.payload(payload, ChatDtos.MessageReadRequest.class).messageId();
+            ChatMessage message = models.message(messageId)
+                    .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+            var read = chat.markConversationRead(message.conversationId(), messageId);
+            var event = new ChatDtos.ConversationReadEvent(read.conversationId(), read.userId(),
+                    read.messageId(), read.lastReadAt(), read.unreadCount());
+            return new TcpServer.Result(MessageType.MESSAGE_READ_RESPONSE, event,
+                    () -> {
+                        if (read.changed())
+                            server.publishEvent(MessageType.MESSAGE_READ_EVENT, event, read.recipients());
+                    });
+        }
         throw new UnsupportedOperationException(type.name());
     }
 

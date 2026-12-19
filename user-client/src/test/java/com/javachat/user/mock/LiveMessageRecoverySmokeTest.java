@@ -1,5 +1,6 @@
 package com.javachat.user.mock;
 
+import com.javachat.shared.dto.ChatDtos.ConversationReadEvent;
 import com.javachat.shared.model.ChatMessage;
 import com.javachat.shared.model.ChatMessageStatus;
 import com.javachat.shared.model.ChatMessageType;
@@ -28,6 +29,19 @@ public final class LiveMessageRecoverySmokeTest {
 
         store.mergeLiveSnapshot(MockChatStore.fromSnapshot(snapshot(1L, 2L, 3L)));
         require(store.messages(7L).size() == 3, "snapshot and event duplicated a message");
+        ConversationReadEvent read = new ConversationReadEvent(7L, 1L, 3L, message(3L).createdAt(), 0);
+        MockChatStore secondDevice = MockChatStore.fromSnapshot(snapshot(1L, 2L, 3L));
+        require(store.applyConversationRead(read) && secondDevice.applyConversationRead(read),
+                "read event did not reach both local views");
+        require(store.conversationSummaries().getFirst().unreadCount() == 0
+                        && secondDevice.conversationSummaries().getFirst().unreadCount() == 0,
+                "read event did not clear unread badges");
+        store.mergeLiveSnapshot(MockChatStore.fromSnapshot(snapshot(1L, 2L, 3L)));
+        require(store.conversationSummaries().getFirst().unreadCount() == 0,
+                "stale snapshot restored an unread badge");
+        require(store.recordLiveMessage(message(4L))
+                        && store.conversationSummaries().getFirst().unreadCount() == 1,
+                "new message after read was not counted");
         require(!store.recordLiveMessage(new ChatMessage(4L, 99L, 2L, null, "unknown",
                         ChatMessageType.TEXT, ChatMessageStatus.SENT, Instant.parse("2026-11-30T00:00:04Z"),
                         null, List.of())), "unknown conversation should trigger a resync");
@@ -40,10 +54,23 @@ public final class LiveMessageRecoverySmokeTest {
                 "latest page did not expose older history");
         require(paged.conversationSummaries().getFirst().unreadCount() == 35,
                 "unread count was limited to the loaded page");
+        paged.applyConversationRead(new ConversationReadEvent(7L, 1L, 1L, message(1L).createdAt(), 34));
+        require(paged.conversationSummaries().getFirst().unreadCount() == 34,
+                "server unread count was lost when history was paged");
         paged.addHistoryPage(7L, LongStream.rangeClosed(1, 5).mapToObj(LiveMessageRecoverySmokeTest::message)
                 .toList(), false);
         require(paged.messages(7L).size() == 35 && !paged.hasOlderHistory(7L)
                 && paged.oldestMessageId(7L) == 1L, "older page did not merge correctly");
+        Map<String, Object> readSnapshot = new HashMap<>(snapshot(LongStream.rangeClosed(6, 35).toArray()));
+        readSnapshot.put("unreadCounts", List.of(Map.of("conversation_id", 7L, "unread_count", 34L)));
+        readSnapshot.put("members", List.of(Map.of("conversation_id", 7L, "user_id", 1L,
+                "member_role", "MEMBER", "joined_at", "2026-11-30T00:00:00Z",
+                "last_read_at", message(1L).createdAt().toString()),
+                Map.of("conversation_id", 7L, "user_id", 2L,
+                        "member_role", "MEMBER", "joined_at", "2026-11-30T00:00:00Z")));
+        paged.mergeLiveSnapshot(MockChatStore.fromSnapshot(readSnapshot));
+        require(paged.conversationSummaries().getFirst().unreadCount() == 34,
+                "paged history was counted twice after snapshot merge");
         System.out.println("LiveMessageRecoverySmokeTest passed");
     }
 

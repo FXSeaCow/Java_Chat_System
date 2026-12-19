@@ -151,6 +151,13 @@ public final class OnlineFriendsPanel extends JPanel {
         updateMessageButton();
     }
 
+    /** Online friends in the same order shown on this page. */
+    public List<User> onlineUsers() {
+        List<User> users = new ArrayList<>(model.size());
+        for (int index = 0; index < model.size(); index++) users.add(model.get(index));
+        return users;
+    }
+
     private void openSelectedFriend() {
         User selected = list.getSelectedValue();
         if (selected != null) openConversation.accept(selected);

@@ -95,6 +95,11 @@ public final class ChatDtos {
     public record MessageReadEvent(ReadReceipt receipt) {
     }
 
+    /** The newest message a member has viewed in a conversation. */
+    public record ConversationReadEvent(long conversationId, long userId, long messageId,
+                                        Instant lastReadAt, int unreadCount) {
+    }
+
     public record TypingEvent(long conversationId, long userId) {
     }
 }

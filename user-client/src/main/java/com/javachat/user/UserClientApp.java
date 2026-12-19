@@ -2,6 +2,7 @@ package com.javachat.user;
 
 import com.javachat.shared.dto.AuthDtos.PresenceChangedEvent;
 import com.javachat.shared.dto.ChatDtos.MessageSendRequest;
+import com.javachat.shared.dto.ChatDtos.ConversationReadEvent;
 import com.javachat.shared.dto.FriendDtos.FriendListResponse;
 import com.javachat.shared.dto.FriendDtos.FriendRequestDecision;
 import com.javachat.shared.json.ProtocolJson;
@@ -301,7 +302,9 @@ public final class UserClientApp {
             frame.setHistoryLoadState(conversationId, current.get().hasOlderHistory(conversationId),
                     loadingHistory.contains(conversationId), failedHistory.contains(conversationId));
             frame.setMessages(conversationId, current.get().messages(conversationId));
+            frame.setConversationMembers(conversationId, current.get().conversationMembers(conversationId));
             frame.setConversationBlocked(conversationId, current.get().isBlockedDirect(conversationId));
+            markReadIfVisible(frame, api, current);
         });
         frame.setLoadOlderMessagesListener(conversationId -> {
             if (!current.get().hasOlderHistory(conversationId)
@@ -514,6 +517,10 @@ public final class UserClientApp {
                         if (!frame.isDisplayable()) return;
                         if (current.get().recordLiveMessage(message)) {
                             refreshLiveMessages(frame, current.get());
+                            if (frame.activeConversationId() == message.conversationId()
+                                    && message.senderId() != null
+                                    && message.senderId() != current.get().currentUserId())
+                                markReadIfVisible(frame, api, current);
                         } else {
                             CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current))
                                     .exceptionally(error -> {
@@ -528,6 +535,12 @@ public final class UserClientApp {
                         if (!frame.isDisplayable()) return;
                         current.get().recallMessagesLocal(recalled.messageIds());
                         refreshLiveMessages(frame, current.get());
+                    });
+                } else if (event.type() == MessageType.MESSAGE_READ_EVENT) {
+                    ConversationReadEvent read = ProtocolJson.payload(event.payload(), ConversationReadEvent.class);
+                    SwingUtilities.invokeLater(() -> {
+                        if (frame.isDisplayable() && current.get().applyConversationRead(read))
+                            refreshLiveMessages(frame, current.get());
                     });
                 } else if (event.type() == MessageType.FRIEND_REQUEST_RECEIVED_EVENT
                         || event.type() == MessageType.FRIEND_REQUEST_UPDATED_EVENT
@@ -754,6 +767,7 @@ public final class UserClientApp {
                 current.get().mergeLiveSnapshot(latest);
                 refresh(frame, current.get());
                 refreshLiveMessages(frame, current.get());
+                markReadIfVisible(frame, api, current);
             });
         } catch (java.io.IOException error) {
             throw new CompletionException(error);
@@ -765,8 +779,36 @@ public final class UserClientApp {
         long conversationId = frame.activeConversationId();
         if (conversationId > 0) {
             frame.setMessages(conversationId, store.messages(conversationId));
+            frame.setConversationMembers(conversationId, store.conversationMembers(conversationId));
             frame.setConversationBlocked(conversationId, store.isBlockedDirect(conversationId));
         }
+    }
+
+    private static void markReadIfVisible(MainFrame frame, LiveApiClient api,
+                                          AtomicReference<MockChatStore> current) {
+        long conversationId = frame.activeConversationId();
+        if (api == null || conversationId <= 0) return;
+        Long messageId = current.get().latestVisibleMessageId(conversationId);
+        if (messageId == null) return;
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return api.post("/api/conversations/read", Map.of(
+                        "conversationId", conversationId, "messageId", messageId));
+            } catch (java.io.IOException error) {
+                throw new CompletionException(error);
+            }
+        }).whenComplete((payload, error) -> SwingUtilities.invokeLater(() -> {
+            if (!frame.isDisplayable()) return;
+            if (error != null) {
+                System.err.println("Read receipt failed: " + error.getMessage());
+                return;
+            }
+            ConversationReadEvent read = new ConversationReadEvent(conversationId,
+                    current.get().currentUserId(), messageId,
+                    Instant.parse(String.valueOf(payload.get("lastReadAt"))),
+                    ((Number) payload.get("unreadCount")).intValue());
+            if (current.get().applyConversationRead(read)) refreshLiveMessages(frame, current.get());
+        }));
     }
 
     private static void showError(MainFrame frame, String message, Throwable error) {

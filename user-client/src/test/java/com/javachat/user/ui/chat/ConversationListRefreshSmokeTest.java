@@ -3,7 +3,10 @@ package com.javachat.user.ui.chat;
 import com.javachat.shared.dto.ChatDtos.ConversationSummary;
 import com.javachat.shared.model.Conversation;
 import com.javachat.shared.model.ConversationType;
+import com.javachat.shared.model.User;
 
+import javax.swing.JButton;
+import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
 import javax.swing.JTextField;
 import java.awt.Component;
@@ -45,6 +48,31 @@ public final class ConversationListRefreshSmokeTest {
                     && selections.getLast() != null
                     && selections.getLast().conversation().id() == 7L,
                     "opening a friend's chat must reveal a conversation hidden by the list search");
+
+            List<User> openedFriends = new ArrayList<>();
+            panel.setOpenOnlineFriendListener(openedFriends::add);
+            User onlineFriend = new User(2L, "alice", null, "Alice", null,
+                    null, null, null, null, null, null, null);
+            panel.setOnlineFriends(List.of(onlineFriend));
+            JButton avatar = findOnlineFriend(panel, 2L);
+            require(avatar != null && avatar.getToolTipText().contains("đang online"),
+                    "online friend avatar missing from the recent section");
+            panel.setSize(400, 700);
+            layoutTree(panel);
+            ChatPanel.SenderAvatar portrait = find(avatar, ChatPanel.SenderAvatar.class);
+            JLabel name = find(avatar, JLabel.class);
+            int portraitCenter = SwingUtilities.convertPoint(portrait,
+                    portrait.getWidth() / 2, 0, avatar).x;
+            int nameCenter = SwingUtilities.convertPoint(name,
+                    name.getWidth() / 2, 0, avatar).x;
+            require(Math.abs(portraitCenter - nameCenter) <= 1,
+                    "online friend avatar and name are not centered together");
+            avatar.doClick();
+            require(openedFriends.equals(List.of(onlineFriend)),
+                    "clicking an online avatar did not open that friend's chat");
+            panel.setOnlineFriends(List.of());
+            require(findOnlineFriend(panel, 2L) == null,
+                    "offline friend avatar remained in the recent section");
         });
         System.out.println("ConversationListRefreshSmokeTest passed");
     }
@@ -67,5 +95,24 @@ public final class ConversationListRefreshSmokeTest {
                 catch (IllegalStateException ignored) { }
             }
         throw new IllegalStateException("Component not found: " + type.getSimpleName());
+    }
+
+    private static JButton findOnlineFriend(Component root, long userId) {
+        if (root instanceof JButton button
+                && Long.valueOf(userId).equals(button.getClientProperty("onlineFriend.userId"))) return button;
+        if (root instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                JButton found = findOnlineFriend(child, userId);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static void layoutTree(Container container) {
+        container.doLayout();
+        for (Component child : container.getComponents()) {
+            if (child instanceof Container nested) layoutTree(nested);
+        }
     }
 }

@@ -4,7 +4,7 @@ Hướng dẫn chạy trên Windows từ thư mục gốc của repository.
 
 ## Yêu cầu
 
-- JDK 21 trở lên (`java` và `javac` trong `PATH`).
+- JDK 21 trở lên (`java` và `javac` trong `PATH`). Backend dùng Spring Boot 4.2.
 - Maven (`mvn` trong `PATH`).
 - PostgreSQL/Supabase đã chạy `database/schema.sql` để dùng chế độ thật.
 
@@ -93,7 +93,7 @@ mvn -q package -DskipTests
 Mở ba terminal CMD trong VS Code. Chạy backend ở terminal thứ nhất:
 
 ```cmd
-java -cp "server\target\classes;common\target\classes;server\target\dependency\*" com.javachat.server.ServerApp
+java -jar server\target\server-1.0-SNAPSHOT-exec.jar
 ```
 
 Sau khi backend khởi động, chạy user client ở terminal thứ hai:

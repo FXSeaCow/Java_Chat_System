@@ -608,11 +608,13 @@ public final class MainFrame extends JFrame {
         friends.setFriendList(response);
         friendRequests.setFriendList(response);
         onlineFriends.setFriendList(response);
+        conversations.setOnlineFriends(onlineFriends.onlineUsers());
     }
 
     /** Initial set of online user IDs, if the application has a presence snapshot. */
     public void setOnlineUserIds(java.util.Collection<Long> userIds) {
         onlineFriends.setOnlineUserIds(userIds);
+        conversations.setOnlineFriends(onlineFriends.onlineUsers());
     }
 
     /** Called on the Swing event thread when realtime connection state changes. */
@@ -631,6 +633,7 @@ public final class MainFrame extends JFrame {
     /** Apply USER_PRESENCE_CHANGED_EVENT on the Swing event dispatch thread. */
     public void applyPresence(PresenceChangedEvent event) {
         onlineFriends.applyPresence(event);
+        conversations.setOnlineFriends(onlineFriends.onlineUsers());
     }
 
     public void setFriendRequestUsers(List<User> users) {
@@ -652,6 +655,7 @@ public final class MainFrame extends JFrame {
     public void setOpenFriendConversationListener(Consumer<User> listener) {
         friends.setOpenConversationListener(listener);
         onlineFriends.setOpenConversationListener(listener);
+        conversations.setOpenOnlineFriendListener(listener);
     }
 
     public void setRemoveFriendListener(Consumer<User> listener) {
@@ -771,6 +775,10 @@ public final class MainFrame extends JFrame {
     /** Called after MESSAGE_HISTORY_RESPONSE for the selected conversation. */
     public void setMessages(long conversationId, List<ChatMessage> messages) {
         if (chat.conversationId() == conversationId) chat.setMessages(messages);
+    }
+
+    public void setConversationMembers(long conversationId, List<ConversationMember> members) {
+        if (chat.conversationId() == conversationId) chat.setConversationMembers(members);
     }
 
     public void setConversationBlocked(long conversationId, boolean blocked) {

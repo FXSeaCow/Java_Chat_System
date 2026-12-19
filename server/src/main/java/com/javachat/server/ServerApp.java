@@ -6,16 +6,29 @@ import com.javachat.server.database.AdminRepository;
 import com.javachat.server.database.DatabaseConfig;
 import com.javachat.server.net.TcpServer;
 import com.javachat.server.net.ServerMessageRouter;
+import com.javachat.server.net.ReadEventBridge;
 import com.javachat.shared.dto.AiDtos;
+import com.javachat.shared.dto.ChatDtos;
 import com.javachat.shared.json.Json;
 import com.javachat.shared.protocol.MessageType;
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.boot.web.server.WebServerFactoryCustomizer;
+import org.springframework.boot.web.server.servlet.ConfigurableServletWebServerFactory;
+import org.springframework.context.event.EventListener;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.io.Reader;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,15 +38,31 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/** Loopback-only authenticated API for the desktop client. */
-public final class ServerApp {
+/** Spring Boot HTTP API with the existing loopback TCP chat protocol. */
+@SpringBootApplication
+@RestController
+public class ServerApp implements DisposableBean {
     private static final PresenceTracker PRESENCE = new PresenceTracker();
     private static volatile TcpServer TCP_SERVER;
-    private ServerApp() { }
+    private final InetAddress address;
+    private final int port;
+    private final int tcpPort;
+    private final DatabaseConfig databaseConfig;
+    private final AccountRepository accounts;
+    private final RegistrationOtp registrationOtp;
+    private final RegistrationOtp resetOtp;
+    private final AiService ai;
+    private ReadEventBridge readEvents;
+    private ScheduledExecutorService presenceSweep;
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        SpringApplication.run(ServerApp.class, args);
+    }
+
+    public ServerApp() throws IOException {
         Properties settings = new Properties();
         Path path = Path.of(System.getenv().getOrDefault("JAVA_CHAT_CONFIG", "config.properties"));
         if (Files.exists(path)) {
@@ -42,23 +71,34 @@ public final class ServerApp {
             }
         }
         String host = settings.getProperty("server.host", "127.0.0.1").trim();
-        int port = Integer.parseInt(System.getenv().getOrDefault(
+        port = Integer.parseInt(System.getenv().getOrDefault(
                 "JAVA_CHAT_SERVER_PORT", settings.getProperty("server.port", "8080")).trim());
-        InetAddress address = InetAddress.getByName(host);
+        address = InetAddress.getByName(host);
         if (!address.isLoopbackAddress()) {
             throw new IllegalArgumentException("Desktop API must bind to loopback");
         }
-        DatabaseConfig databaseConfig = DatabaseConfig.load();
-        AccountRepository accounts = new AccountRepository(databaseConfig);
-        HttpServer server = HttpServer.create(new InetSocketAddress(address, port), 0);
+        databaseConfig = DatabaseConfig.load();
+        accounts = new AccountRepository(databaseConfig);
         var mail = new SmtpMailSender(settings);
-        var registrationOtp = new RegistrationOtp(mail);
-        var resetOtp = new RegistrationOtp(mail);
-        var ai = new AiService(databaseConfig, settings);
-        server.createContext("/api/", exchange -> handle(exchange, databaseConfig, accounts, registrationOtp, resetOtp, ai));
-        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
-        int tcpPort = Integer.parseInt(System.getenv().getOrDefault(
+        registrationOtp = new RegistrationOtp(mail);
+        resetOtp = new RegistrationOtp(mail);
+        ai = new AiService(databaseConfig, settings);
+        tcpPort = Integer.parseInt(System.getenv().getOrDefault(
                 "JAVA_CHAT_TCP_PORT", settings.getProperty("server.tcp.port", "9090")).trim());
+    }
+
+    @Bean
+    @Order(Ordered.LOWEST_PRECEDENCE)
+    public WebServerFactoryCustomizer<ConfigurableServletWebServerFactory> loopbackWebServer() {
+        return factory -> {
+            factory.setAddress(address);
+            factory.setPort(port);
+        };
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void startRealtime() throws IOException {
+        if (TCP_SERVER != null) return;
         TcpServer tcpServer = new TcpServer(address, tcpPort, new TcpServer.Authentication() {
             @Override
             public AccountRepository.LoginResult login(String login, String password,
@@ -88,6 +128,7 @@ public final class ServerApp {
         });
         TCP_SERVER = tcpServer;
         tcpServer.setRequestHandler(new ServerMessageRouter(databaseConfig, tcpServer, PRESENCE::onlineUserIds, ai));
+        readEvents = new ReadEventBridge(databaseConfig, tcpServer);
         PRESENCE.setListener((userId, status) -> {
             try {
                 Set<Long> friends = Set.copyOf(new ChatRepository(databaseConfig, userId)
@@ -97,77 +138,81 @@ public final class ServerApp {
                 System.err.println("Presence broadcast failed SQLSTATE " + error.getSQLState());
             }
         });
-        var presenceSweep = Executors.newSingleThreadScheduledExecutor(runnable ->
+        presenceSweep = Executors.newSingleThreadScheduledExecutor(runnable ->
                 Thread.ofVirtual().name("chat-presence-sweep").unstarted(runnable));
         presenceSweep.scheduleAtFixedRate(PRESENCE::onlineUserIds, 15, 15, TimeUnit.SECONDS);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            server.stop(0);
-            presenceSweep.shutdownNow();
+        System.out.println("E-Chat API listening at http://" + address.getHostAddress() + ":" + port);
+        System.out.println("E-Chat TCP listening at " + address.getHostAddress() + ":" + tcpServer.port());
+    }
+
+    @Override
+    public void destroy() {
+        if (presenceSweep != null) presenceSweep.shutdownNow();
+        if (readEvents != null) readEvents.close();
+        TcpServer tcpServer = TCP_SERVER;
+        TCP_SERVER = null;
+        if (tcpServer != null) {
             try {
                 tcpServer.close();
             } catch (IOException error) {
                 System.err.println("TCP shutdown failed: " + error.getMessage());
             }
-        }));
-        server.start();
-        System.out.println("E-Chat API listening at http://" + host + ":" + server.getAddress().getPort());
-        System.out.println("E-Chat TCP listening at " + host + ":" + tcpServer.port());
+        }
     }
 
-    private static void handle(HttpExchange exchange, DatabaseConfig databaseConfig,
-                               AccountRepository accounts, RegistrationOtp registrationOtp,
-                               RegistrationOtp resetOtp, AiService ai) throws IOException {
+    @RequestMapping("/api/**")
+    public void handle(HttpServletRequest request, HttpServletResponse response) throws IOException {
         try {
-            String path = exchange.getRequestURI().getPath();
-            String method = exchange.getRequestMethod();
+            String path = request.getRequestURI();
+            String method = request.getMethod();
             if ("GET".equals(method) && "/api/snapshot".equals(path)) {
-                long userId = authenticatedUser(exchange, accounts);
+                long userId = authenticatedUser(request, response, accounts);
                 if (userId < 0) return;
                 ChatRepository repository = new ChatRepository(databaseConfig, userId);
                 Map<String, Object> snapshot = repository.snapshot();
                 snapshot.put("onlineFriendIds", repository.onlineFriendIds(PRESENCE.onlineUserIds()));
-                respond(exchange, 200, snapshot);
+                respond(response, 200, snapshot);
                 return;
             }
             if ("GET".equals(method) && "/api/messages/history".equals(path)) {
-                long userId = authenticatedUser(exchange, accounts);
+                long userId = authenticatedUser(request, response, accounts);
                 if (userId < 0) return;
-                long conversationId = queryNumber(exchange, "conversationId", true);
-                Long beforeId = queryNumber(exchange, "beforeId", false);
-                Long requestedLimit = queryNumber(exchange, "limit", false);
+                long conversationId = queryNumber(request, "conversationId", true);
+                Long beforeId = queryNumber(request, "beforeId", false);
+                Long requestedLimit = queryNumber(request, "limit", false);
                 if (requestedLimit != null && (requestedLimit < 1 || requestedLimit > 100))
                     throw new IllegalArgumentException("History limit must be between 1 and 100");
                 int limit = requestedLimit == null ? 30 : requestedLimit.intValue();
-                respond(exchange, 200, new ChatRepository(databaseConfig, userId)
+                respond(response, 200, new ChatRepository(databaseConfig, userId)
                         .messageHistory(conversationId, beforeId, limit));
                 return;
             }
             if ("GET".equals(method) && "/api/presence".equals(path)) {
-                long userId = authenticatedUser(exchange, accounts);
+                long userId = authenticatedUser(request, response, accounts);
                 if (userId < 0) return;
-                respond(exchange, 200, Map.of("onlineFriendIds",
+                respond(response, 200, Map.of("onlineFriendIds",
                         new ChatRepository(databaseConfig, userId).onlineFriendIds(PRESENCE.onlineUserIds())));
                 return;
             }
             if ("GET".equals(method) && "/api/admin/snapshot".equals(path)) {
-                long adminId = authenticatedAdmin(exchange, accounts);
+                long adminId = authenticatedAdmin(request, response, accounts);
                 if (adminId < 0) return;
-                respond(exchange, 200, new AdminRepository(databaseConfig).snapshot());
+                respond(response, 200, new AdminRepository(databaseConfig).snapshot());
                 return;
             }
             if (!"POST".equals(method)) {
-                respond(exchange, 404, Map.of("error", "Unknown API endpoint"));
+                respond(response, 404, Map.of("error", "Unknown API endpoint"));
                 return;
             }
-            byte[] bytes = exchange.getRequestBody().readNBytes(1_000_001);
+            byte[] bytes = request.getInputStream().readNBytes(1_000_001);
             if (bytes.length > 1_000_000) {
-                respond(exchange, 413, Map.of("error", "Request too large"));
+                respond(response, 413, Map.of("error", "Request too large"));
                 return;
             }
             Map<String, Object> body = Json.object(Json.parse(new String(bytes, StandardCharsets.UTF_8)));
             if ("/api/app-launch".equals(path)) {
                 accounts.recordAppLaunch(java.util.UUID.fromString(string(body, "launchId")), openedAt(body));
-                respond(exchange, 200, Map.of("ok", true));
+                respond(response, 200, Map.of("ok", true));
                 return;
             }
             if ("/api/auth/register/send-otp".equals(path)) {
@@ -175,10 +220,10 @@ public final class ServerApp {
                     registrationOtp.send(string(body, "email"), "Mã xác minh đăng ký E-Chat");
                 } catch (IOException error) {
                     System.err.println("Registration email: " + error.getMessage());
-                    respond(exchange, 503, Map.of("error", "Chưa thể gửi mã OTP. Vui lòng thử lại."));
+                    respond(response, 503, Map.of("error", "Chưa thể gửi mã OTP. Vui lòng thử lại."));
                     return;
                 }
-                respond(exchange, 200, Map.of("ok", true));
+                respond(response, 200, Map.of("ok", true));
                 return;
             }
             if ("/api/auth/reset-password/send-otp".equals(path) || "/api/auth/reset-password".equals(path)) {
@@ -195,14 +240,14 @@ public final class ServerApp {
                     }
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
-                    respond(exchange, 503, Map.of("error", "Chưa thể gửi email. Vui lòng thử lại."));
+                    respond(response, 503, Map.of("error", "Chưa thể gửi email. Vui lòng thử lại."));
                     return;
                 } catch (IOException error) {
                     System.err.println("Password reset email: " + error.getMessage());
-                    respond(exchange, 503, Map.of("error", "Chưa thể gửi email. Vui lòng thử lại."));
+                    respond(response, 503, Map.of("error", "Chưa thể gửi email. Vui lòng thử lại."));
                     return;
                 }
-                respond(exchange, 200, Map.of("ok", true));
+                respond(response, 200, Map.of("ok", true));
                 return;
             }
             if ("/api/auth/register".equals(path)) {
@@ -210,17 +255,17 @@ public final class ServerApp {
                 String name = string(body, "displayName");
                 String password = string(body, "password");
                 registrationOtp.verify(email, string(body, "otp"));
-                respond(exchange, 201, Map.of("userId", accounts.register(
+                respond(response, 201, Map.of("userId", accounts.register(
                         name, email, password)));
                 return;
             }
             if ("/api/auth/login".equals(path)) {
                 AccountRepository.LoginResult login = accounts.login(
                         string(body, "login"), string(body, "password"),
-                        exchange.getRemoteAddress().getAddress().getHostAddress(),
-                        exchange.getRequestHeaders().getFirst("User-Agent"));
+                        request.getRemoteAddr(),
+                        request.getHeader("User-Agent"));
                 PRESENCE.online(login.userId(), login.token());
-                respond(exchange, 200, Map.of("token", login.token(), "userId", login.userId(),
+                respond(response, 200, Map.of("token", login.token(), "userId", login.userId(),
                         "onlineFriendIds", new ChatRepository(databaseConfig, login.userId())
                                 .onlineFriendIds(PRESENCE.onlineUserIds())));
                 return;
@@ -228,23 +273,23 @@ public final class ServerApp {
             if ("/api/admin/auth/login".equals(path)) {
                 AccountRepository.LoginResult login = accounts.loginAdmin(
                         string(body, "login"), string(body, "password"),
-                        exchange.getRemoteAddress().getAddress().getHostAddress(),
-                        exchange.getRequestHeaders().getFirst("User-Agent"));
-                respond(exchange, 200, Map.of("token", login.token(), "userId", login.userId()));
+                        request.getRemoteAddr(),
+                        request.getHeader("User-Agent"));
+                respond(response, 200, Map.of("token", login.token(), "userId", login.userId()));
                 return;
             }
             if (path.startsWith("/api/admin/")) {
-                long adminId = authenticatedAdmin(exchange, accounts);
+                long adminId = authenticatedAdmin(request, response, accounts);
                 if (adminId < 0) return;
                 if ("/api/admin/auth/logout".equals(path)) {
-                    accounts.logout(bearerToken(exchange), adminId);
-                    respond(exchange, 200, Map.of("ok", true));
+                    accounts.logout(bearerToken(request), adminId);
+                    respond(response, 200, Map.of("ok", true));
                     return;
                 }
                 if ("/api/admin/reports/status".equals(path)) {
                     new AdminRepository(databaseConfig).updateReport(
                             number(body, "reportId"), adminId, string(body, "status"));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                     return;
                 }
                 if ("/api/admin/users/status".equals(path)) {
@@ -252,14 +297,14 @@ public final class ServerApp {
                     String status = string(body, "status");
                     new AdminRepository(databaseConfig).updateUserStatus(userId, status);
                     if ("BLOCKED".equals(status)) PRESENCE.offlineUser(userId);
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                     return;
                 }
                 if ("/api/admin/users/create".equals(path)) {
                     long createdId = new AdminRepository(databaseConfig).createUser(
                             string(body, "displayName"), string(body, "username"),
                             string(body, "email"), string(body, "password"));
-                    respond(exchange, 201, Map.of("userId", createdId));
+                    respond(response, 201, Map.of("userId", createdId));
                     return;
                 }
                 if ("/api/admin/users/update".equals(path)) {
@@ -268,36 +313,36 @@ public final class ServerApp {
                     new AdminRepository(databaseConfig).updateUser(userId, string(body, "displayName"),
                             string(body, "username"), string(body, "email"), password);
                     if (password != null) PRESENCE.offlineUser(userId);
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                     return;
                 }
                 if ("/api/admin/users/delete".equals(path)) {
                     long userId = number(body, "userId");
                     new AdminRepository(databaseConfig).deleteUser(userId);
                     PRESENCE.offlineUser(userId);
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                     return;
                 }
-                respond(exchange, 404, Map.of("error", "Unknown API endpoint"));
+                respond(response, 404, Map.of("error", "Unknown API endpoint"));
                 return;
             }
-            long userId = authenticatedUser(exchange, accounts);
+            long userId = authenticatedUser(request, response, accounts);
             if (userId < 0) return;
             if ("/api/auth/logout".equals(path)) {
-                accounts.logout(bearerToken(exchange), userId);
-                PRESENCE.offline(bearerToken(exchange));
-                respond(exchange, 200, Map.of("ok", true));
+                accounts.logout(bearerToken(request), userId);
+                PRESENCE.offline(bearerToken(request));
+                respond(response, 200, Map.of("ok", true));
                 return;
             }
             if ("/api/auth/app-open".equals(path)) {
                 accounts.recordAppOpen(userId, java.util.UUID.fromString(string(body, "launchId")), openedAt(body));
-                respond(exchange, 200, Map.of("ok", true));
+                respond(response, 200, Map.of("ok", true));
                 return;
             }
             if ("/api/auth/change-password".equals(path)) {
                 accounts.changePassword(userId, string(body, "currentPassword"),
                         string(body, "newPassword"));
-                respond(exchange, 200, Map.of("ok", true));
+                respond(response, 200, Map.of("ok", true));
                 return;
             }
             ChatRepository repository = new ChatRepository(databaseConfig, userId);
@@ -311,48 +356,61 @@ public final class ServerApp {
                     }
                     AiDtos.ChatResponse result = ai.generate(userId, new AiDtos.ChatRequest(
                             number(body, "conversationId"), string(body, "prompt"), action));
-                    respond(exchange, 200, Map.of("requestId", result.requestId(),
+                    respond(response, 200, Map.of("requestId", result.requestId(),
                             "response", result.response(), "model", result.model(),
                             "inputTokens", result.inputTokens(), "outputTokens", result.outputTokens()));
                 }
                 case "/api/encryption/identity" -> {
                     repository.registerEncryptionIdentity(string(body, "publicKey"));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
-                case "/api/encryption/group/state" -> respond(exchange, 200,
+                case "/api/encryption/group/state" -> respond(response, 200,
                         repository.groupKeyState(number(body, "conversationId")));
-                case "/api/encryption/group/initial-recipients" -> respond(exchange, 200,
+                case "/api/encryption/group/initial-recipients" -> respond(response, 200,
                         Map.of("keyVersion", 0, "recipients", repository.initialGroupKeyRecipients(
                                 Json.array(body.get("memberIds")).stream()
                                         .map(value -> ((Number) value).longValue()).toList())));
-                case "/api/encryption/group/recipients" -> respond(exchange, 200,
+                case "/api/encryption/group/recipients" -> respond(response, 200,
                         repository.groupKeyRecipients(number(body, "conversationId"),
                                 body.get("addedUserId") == null ? null : number(body, "addedUserId")));
                 case "/api/encryption/group/initialize" -> {
                     repository.initializeGroupKey(number(body, "conversationId"), keyRotation(body));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/profile/update" -> {
                     repository.updateProfile(string(body, "displayName"), optionalText(body, "avatarUrl"),
                             optionalText(body, "address"), optionalText(body, "dateOfBirth"),
                             optionalText(body, "gender"));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/conversations/direct" -> {
                     long id = repository.openDirect(number(body, "userId"));
-                    respond(exchange, 200, Map.of("id", id));
+                    respond(response, 200, Map.of("id", id));
                 }
                 case "/api/reports/spam" -> {
                     repository.reportSpam(number(body, "messageId"), optionalText(body, "details"));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/conversations/clear-history" -> {
                     repository.clearHistory(number(body, "conversationId"));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
+                }
+                case "/api/conversations/read" -> {
+                    var read = repository.markConversationRead(number(body, "conversationId"),
+                            number(body, "messageId"));
+                    if (read.changed() && TCP_SERVER != null)
+                        TCP_SERVER.publishEvent(MessageType.MESSAGE_READ_EVENT,
+                                new ChatDtos.ConversationReadEvent(read.conversationId(), read.userId(),
+                                        read.messageId(), read.lastReadAt(), read.unreadCount()),
+                                read.recipients());
+                    respond(response, 200, Map.of("conversationId", read.conversationId(),
+                            "userId", read.userId(), "messageId", read.messageId(),
+                            "lastReadAt", read.lastReadAt().toString(),
+                            "unreadCount", read.unreadCount()));
                 }
                 case "/api/messages/hide" -> {
                     repository.hideMessages(number(body, "conversationId"), messageIds(body));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/messages/recall" -> {
                     long conversationId = number(body, "conversationId");
@@ -360,7 +418,7 @@ public final class ServerApp {
                     Set<Long> recipients = repository.recallMessages(conversationId, ids);
                     if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.MESSAGE_DELETED_EVENT,
                             Map.of("conversationId", conversationId, "messageIds", ids), recipients);
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/messages" -> {
                     long conversationId = number(body, "conversationId");
@@ -370,35 +428,35 @@ public final class ServerApp {
                     var payload = Map.of("id", sent.message().get("id"), "message", sent.message());
                     if (TCP_SERVER != null && !sent.recipients().isEmpty())
                         TCP_SERVER.publishMessage(sent.event(), sent.recipients());
-                    respond(exchange, 200, payload);
+                    respond(response, 200, payload);
                 }
                 case "/api/friend-requests" -> {
                     long addresseeId = number(body, "addresseeId");
                     repository.requestFriend(addresseeId);
                     if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_RECEIVED_EVENT,
                             Map.of("requesterId", userId), Set.of(addresseeId));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/friends/remove" -> {
                     long otherUserId = number(body, "userId");
                     repository.removeFriend(otherUserId);
                     if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
                             Map.of("userId", userId, "status", "REMOVED"), Set.of(userId, otherUserId));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/friends/block" -> {
                     long otherUserId = number(body, "userId");
                     repository.blockUser(otherUserId);
                     if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
                             Map.of("userId", userId, "status", "BLOCKED"), Set.of(userId, otherUserId));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/friends/unblock" -> {
                     long otherUserId = number(body, "userId");
                     repository.unblockUser(otherUserId);
                     if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
                             Map.of("userId", userId, "status", "UNBLOCKED"), Set.of(userId, otherUserId));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/friend-requests/respond" -> {
                     long friendshipId = number(body, "friendshipId");
@@ -407,7 +465,7 @@ public final class ServerApp {
                     if (TCP_SERVER != null) TCP_SERVER.publishEvent(MessageType.FRIEND_REQUEST_UPDATED_EVENT,
                             Map.of("friendshipId", friendshipId, "status", accepted ? "ACCEPTED" : "REJECTED"),
                             Set.of(requesterId));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/groups" -> {
                     var members = Json.array(body.get("memberIds")).stream()
@@ -418,12 +476,12 @@ public final class ServerApp {
                     recipients.remove(userId);
                     if (TCP_SERVER != null && group.created()) TCP_SERVER.publish(MessageType.GROUP_CREATED_EVENT,
                             Map.of("conversationId", group.id()), recipients);
-                    respond(exchange, 200, Map.of("id", group.id()));
+                    respond(response, 200, Map.of("id", group.id()));
                 }
                 case "/api/groups/update" -> {
                     repository.updateGroup(number(body, "conversationId"),
                             string(body, "name"), string(body, "description"));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/groups/remove-member" -> {
                     long conversationId = number(body, "conversationId");
@@ -433,7 +491,7 @@ public final class ServerApp {
                             Map.of("conversationId", conversationId, "userId", memberId,
                                     "groupName", change.groupName(), "voluntary", memberId == userId),
                             change.recipients());
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/groups/add-member" -> {
                     long conversationId = number(body, "conversationId");
@@ -442,62 +500,62 @@ public final class ServerApp {
                     if (TCP_SERVER != null) TCP_SERVER.publish(MessageType.GROUP_MEMBER_ADDED_EVENT,
                             Map.of("conversationId", conversationId, "userId", memberId,
                                     "groupName", change.groupName()), change.recipients());
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
                 case "/api/groups/role" -> {
                     repository.changeGroupRole(number(body, "conversationId"), number(body, "userId"),
                             string(body, "role"));
-                    respond(exchange, 200, Map.of("ok", true));
+                    respond(response, 200, Map.of("ok", true));
                 }
-                default -> respond(exchange, 404, Map.of("error", "Unknown API endpoint"));
+                default -> respond(response, 404, Map.of("error", "Unknown API endpoint"));
             }
         } catch (AiService.AiUnavailable error) {
-            respond(exchange, 503, Map.of("error", error.getMessage()));
+            respond(response, 503, Map.of("error", error.getMessage()));
         } catch (RegistrationOtp.Rejected error) {
-            respond(exchange, error.status, Map.of("error", error.getMessage()));
+            respond(response, error.status, Map.of("error", error.getMessage()));
         } catch (AccountRepository.AuthenticationException error) {
-            respond(exchange, 401, Map.of("error", error.getMessage()));
+            respond(response, 401, Map.of("error", error.getMessage()));
         } catch (IllegalArgumentException error) {
-            respond(exchange, 400, Map.of("error", error.getMessage()));
+            respond(response, 400, Map.of("error", error.getMessage()));
         } catch (SQLException error) {
             System.err.println("Database error SQLSTATE " + error.getSQLState());
             boolean duplicate = "23505".equals(error.getSQLState());
-            String message = duplicate && "/api/friend-requests".equals(exchange.getRequestURI().getPath())
+            String message = duplicate && "/api/friend-requests".equals(request.getRequestURI())
                     ? "Đã là bạn bè hoặc có lời mời kết bạn đang chờ."
                     : duplicate ? "Email hoặc tên đăng nhập đã được sử dụng." : "Database operation failed";
-            respond(exchange, duplicate ? 409 : 500, Map.of("error", message));
+            respond(response, duplicate ? 409 : 500, Map.of("error", message));
         } catch (RuntimeException error) {
             System.err.println("API error: " + error.getClass().getSimpleName());
-            respond(exchange, 500, Map.of("error", "Server operation failed"));
-        } finally {
-            exchange.close();
+            respond(response, 500, Map.of("error", "Server operation failed"));
         }
     }
 
-    private static long authenticatedUser(HttpExchange exchange, AccountRepository accounts)
+    private static long authenticatedUser(HttpServletRequest request, HttpServletResponse response,
+                                          AccountRepository accounts)
             throws IOException, SQLException {
-        String token = bearerToken(exchange);
+        String token = bearerToken(request);
         long userId = token == null ? -1 : accounts.authenticatedUser(token);
         if (userId >= 0) PRESENCE.online(userId, token);
-        if (userId < 0) respond(exchange, 401, Map.of("error", "Phiên đăng nhập không hợp lệ hoặc đã hết hạn."));
+        if (userId < 0) respond(response, 401, Map.of("error", "Phiên đăng nhập không hợp lệ hoặc đã hết hạn."));
         return userId;
     }
 
-    private static long authenticatedAdmin(HttpExchange exchange, AccountRepository accounts)
+    private static long authenticatedAdmin(HttpServletRequest request, HttpServletResponse response,
+                                           AccountRepository accounts)
             throws IOException, SQLException {
-        String token = bearerToken(exchange);
+        String token = bearerToken(request);
         long adminId = token == null ? -1 : accounts.authenticatedAdmin(token);
-        if (adminId < 0) respond(exchange, 401, Map.of("error", "Cần đăng nhập bằng tài khoản quản trị."));
+        if (adminId < 0) respond(response, 401, Map.of("error", "Cần đăng nhập bằng tài khoản quản trị."));
         return adminId;
     }
 
-    private static String bearerToken(HttpExchange exchange) {
-        String header = exchange.getRequestHeaders().getFirst("Authorization");
+    private static String bearerToken(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
         return header != null && header.startsWith("Bearer ") ? header.substring(7) : null;
     }
 
-    private static Long queryNumber(HttpExchange exchange, String key, boolean required) {
-        String query = exchange.getRequestURI().getQuery();
+    private static Long queryNumber(HttpServletRequest request, String key, boolean required) {
+        String query = request.getQueryString();
         if (query != null) for (String parameter : query.split("&")) {
             String[] pair = parameter.split("=", 2);
             if (pair[0].equals(key)) {
@@ -565,13 +623,12 @@ public final class ServerApp {
         return text;
     }
 
-    private static void respond(HttpExchange exchange, int status, Object body) throws IOException {
+    private static void respond(HttpServletResponse response, int status, Object body) throws IOException {
         byte[] bytes = Json.stringify(body).getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-        exchange.getResponseHeaders().set("Cache-Control", "no-store");
-        exchange.sendResponseHeaders(status, bytes.length);
-        try (var output = exchange.getResponseBody()) {
-            output.write(bytes);
-        }
+        response.setStatus(status);
+        response.setContentType("application/json; charset=utf-8");
+        response.setHeader("Cache-Control", "no-store");
+        response.setContentLength(bytes.length);
+        response.getOutputStream().write(bytes);
     }
 }

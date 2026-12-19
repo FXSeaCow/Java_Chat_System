@@ -2,6 +2,7 @@ package com.javachat.user.ui.chat;
 
 import com.javachat.shared.dto.ChatDtos.ConversationSummary;
 import com.javachat.shared.model.ConversationType;
+import com.javachat.shared.model.User;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -31,8 +32,10 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Font;
+import java.awt.FlowLayout;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GridBagLayout;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.FocusAdapter;
@@ -87,6 +90,10 @@ public final class ConversationListPanel extends JPanel {
     private final JLabel empty = new JLabel("Chưa có hội thoại", SwingConstants.CENTER);
     private final JPanel center = new JPanel(new BorderLayout());
     private final JLabel pendingGroup = new JLabel();
+    private final JPanel onlineStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+    private final JScrollPane onlineScroll = new JScrollPane(onlineStrip,
+            ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER,
+            ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
     private PopupItem unreadItem;
     private boolean unreadOnly;
     private Consumer<ConversationSummary> selectionListener = ignored -> { };
@@ -94,6 +101,7 @@ public final class ConversationListPanel extends JPanel {
     private Runnable findPeopleListener = () -> { };
     private Runnable createGroupListener = () -> { };
     private Runnable manageGroupListener = () -> { };
+    private Consumer<User> openOnlineFriend = ignored -> { };
 
     public ConversationListPanel() {
         super(new BorderLayout());
@@ -170,6 +178,17 @@ public final class ConversationListPanel extends JPanel {
         recent.setForeground(MUTED);
         recent.setAlignmentX(LEFT_ALIGNMENT);
         top.add(recent);
+        onlineStrip.setBackground(ChatTheme.MILK);
+        onlineStrip.setBorder(BorderFactory.createEmptyBorder(9, 0, 0, 0));
+        onlineScroll.setBorder(null);
+        onlineScroll.getViewport().setBackground(ChatTheme.MILK);
+        onlineScroll.setAlignmentX(LEFT_ALIGNMENT);
+        onlineScroll.setPreferredSize(new Dimension(260, 86));
+        onlineScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 86));
+        onlineScroll.getHorizontalScrollBar().setUnitIncrement(44);
+        onlineScroll.getHorizontalScrollBar().setPreferredSize(new Dimension(0, 7));
+        onlineScroll.setVisible(false);
+        top.add(onlineScroll);
         pendingGroup.setVisible(false);
         pendingGroup.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
         pendingGroup.setForeground(BLUE);
@@ -222,6 +241,73 @@ public final class ConversationListPanel extends JPanel {
 
     public void setSelectionListener(Consumer<ConversationSummary> listener) {
         selectionListener = listener == null ? ignored -> { } : listener;
+    }
+
+    public void setOpenOnlineFriendListener(Consumer<User> listener) {
+        openOnlineFriend = listener == null ? ignored -> { } : listener;
+    }
+
+    /** Show only friends currently online, below the recent conversations label. */
+    public void setOnlineFriends(List<User> users) {
+        onlineStrip.removeAll();
+        if (users != null) {
+            for (User user : users) {
+                if (user != null) onlineStrip.add(onlineFriendButton(user));
+            }
+        }
+        onlineScroll.setVisible(onlineStrip.getComponentCount() > 0);
+        onlineScroll.getHorizontalScrollBar().setValue(0);
+        onlineStrip.revalidate();
+        onlineScroll.getParent().revalidate();
+        onlineScroll.getParent().repaint();
+    }
+
+    private JButton onlineFriendButton(User user) {
+        String name = user.displayName() != null && !user.displayName().isBlank()
+                ? user.displayName() : user.username() != null && !user.username().isBlank()
+                ? user.username() : "Người dùng " + user.id();
+        JButton button = new JButton();
+        button.setLayout(new BorderLayout(0, 3));
+        button.setPreferredSize(new Dimension(60, 66));
+        button.setBorder(BorderFactory.createEmptyBorder());
+        button.setOpaque(false);
+        button.setContentAreaFilled(false);
+        button.setFocusPainted(false);
+        button.setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+        button.setToolTipText(name + " · đang online");
+        button.getAccessibleContext().setAccessibleName("Nhắn tin cho " + name + ", đang online");
+        button.putClientProperty("onlineFriend.userId", user.id());
+        button.addActionListener(event -> openOnlineFriend.accept(user));
+        OnlinePortrait portrait = new OnlinePortrait();
+        portrait.add(new ChatPanel.SenderAvatar(name, user.avatarUrl(), 42));
+        button.add(portrait, BorderLayout.NORTH);
+        JLabel label = new JLabel(name.length() > 9 ? name.substring(0, 8) + "…" : name,
+                SwingConstants.CENTER);
+        label.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 10));
+        label.setForeground(INK);
+        button.add(label, BorderLayout.SOUTH);
+        return button;
+    }
+
+    private static final class OnlinePortrait extends JPanel {
+        OnlinePortrait() {
+            super(new GridBagLayout());
+            setOpaque(false);
+            setPreferredSize(new Dimension(42, 42));
+        }
+
+        @Override
+        protected void paintChildren(Graphics graphics) {
+            super.paintChildren(graphics);
+            Graphics2D g = aa(graphics);
+            int x = (getWidth() - 42) / 2 + 31;
+            int y = (getHeight() - 42) / 2 + 31;
+            g.setColor(ChatTheme.MILK);
+            g.fillOval(x - 2, y - 2, 15, 15);
+            g.setColor(new Color(46, 175, 98));
+            g.fillOval(x, y, 11, 11);
+            g.dispose();
+        }
     }
 
     public boolean selectConversation(long conversationId) {
