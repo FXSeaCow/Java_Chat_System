@@ -61,6 +61,7 @@ public final class AdminRepository {
                     """));
             data.put("reports", rows(connection, """
                     SELECT r.id, reporter.display_name AS reporter_name, reporter.username AS reporter_username,
+                           reporter.email AS reporter_email, target.email AS target_email,
                            r.reason, r.details, target.id AS target_user_id,
                            m.id AS evidence_message_id, m.created_at AS evidence_sent_at,
                            CASE WHEN m.status = 'DELETED' THEN 'Tin nhắn đã bị thu hồi hoặc xóa.'
@@ -371,6 +372,49 @@ public final class AdminRepository {
                 throw error;
             }
         }
+    }
+
+    @FunctionalInterface
+    public interface ResetDelivery {
+        void send(String email, String password) throws java.io.IOException, InterruptedException;
+    }
+
+    /** Sets a random password and emails it; the change is rolled back if the email cannot be sent. */
+    public void resetPassword(long userId, ResetDelivery delivery)
+            throws SQLException, java.io.IOException, InterruptedException {
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                String email;
+                try (PreparedStatement statement = connection.prepareStatement("""
+                        SELECT email FROM public.users
+                        WHERE id = ? AND role = 'USER' AND status IN ('ACTIVE', 'BLOCKED') FOR UPDATE
+                        """)) {
+                    statement.setLong(1, userId);
+                    try (ResultSet result = statement.executeQuery()) {
+                        if (!result.next()) throw new IllegalArgumentException("Tài khoản người dùng không còn khả dụng.");
+                        email = result.getString(1);
+                    }
+                }
+                if (email == null || email.isBlank())
+                    throw new IllegalArgumentException("Tài khoản chưa có email để nhận mật khẩu mới.");
+                String password = randomPassword();
+                AccountRepository.replacePassword(connection, userId, password);
+                delivery.send(email, password);
+                connection.commit();
+            } catch (SQLException | RuntimeException | java.io.IOException | InterruptedException error) {
+                connection.rollback();
+                throw error;
+            }
+        }
+    }
+
+    private static String randomPassword() {
+        String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+        java.security.SecureRandom random = new java.security.SecureRandom();
+        StringBuilder password = new StringBuilder(12);
+        for (int index = 0; index < 12; index++) password.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        return password.toString();
     }
 
     private static String profileAddress(String value) {

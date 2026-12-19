@@ -34,4 +34,4 @@ Thư mục này ghi lại phần việc AI hỗ trợ trong từng task Jira (pr
 | Sprint 2 – Lõi hệ thống | [JC-53 Chat server](sprint-2-loi-he-thong/JC-53-chat-server.md) |
 | Sprint 2 – Lõi hệ thống | [JC-58 Chat 1-1](sprint-2-loi-he-thong/JC-58-chat-1-1.md) |
 | Sprint 3 – Xã hội và nhóm | |
-| Sprint 4 – Nâng cao (V2) | |
+| Sprint 4 – Nâng cao (V2) | [Bổ sung chức năng còn thiếu (QT 1.1, 1.5, 4.2, 5.1, 5.2, ND 8.2)](sprint-4-nang-cao-v2/bo-sung-chuc-nang-con-thieu.md) |

@@ -38,16 +38,23 @@ final class NewUserPanel extends JPanel {
         toolbar.setOpaque(false);
         JTextField search = AdminTheme.searchField("Lọc theo tên");
         search.setToolTipText("Lọc theo họ tên hoặc tên đăng nhập");
-        toolbar.add(search, BorderLayout.WEST);
+        JTextField emailSearch = AdminTheme.searchField("Lọc theo email");
+        emailSearch.setToolTipText("Lọc theo email đăng ký");
+        JPanel searches = new JPanel(new java.awt.GridLayout(1, 2, 8, 0));
+        searches.setOpaque(false);
+        searches.add(search);
+        searches.add(emailSearch);
+        toolbar.add(searches, BorderLayout.WEST);
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         controls.setOpaque(false);
         JComboBox<String> period = new JComboBox<>(new String[] {"Tất cả thời gian", "7 ngày gần đây", "30 ngày gần đây", "90 ngày gần đây"});
         AdminTheme.styleComboBox(period);
         period.getAccessibleContext().setAccessibleName("Khoảng thời gian đăng ký");
-        JComboBox<String> order = new JComboBox<>(new String[] {"Mới nhất", "Cũ nhất", "Tên A–Z", "Tên Z–A"});
+        JComboBox<String> order = new JComboBox<>(new String[] {"Mới nhất", "Cũ nhất", "Tên A–Z", "Tên Z–A",
+                "Email A–Z", "Email Z–A"});
         AdminTheme.styleComboBox(order);
         order.getAccessibleContext().setAccessibleName("Sắp xếp danh sách đăng ký");
-        bindControls(search, period, order, sorter, users);
+        bindControls(search, emailSearch, period, order, sorter, users);
         controls.add(period);
         controls.add(order);
         toolbar.add(controls, BorderLayout.EAST);
@@ -57,10 +64,12 @@ final class NewUserPanel extends JPanel {
         add(AdminTheme.page("Người dùng đăng ký mới", "Theo dõi tài khoản mới và trạng thái tài khoản.", surface));
     }
 
-    private static void bindControls(JTextField search, JComboBox<String> period, JComboBox<String> order,
+    private static void bindControls(JTextField search, JTextField emailSearch,
+                                     JComboBox<String> period, JComboBox<String> order,
                                      TableRowSorter<TableModel> sorter, List<Map<String, Object>> users) {
         Runnable updateFilter = () -> {
             String query = search.getText().strip().toLowerCase(Locale.ROOT);
+            String email = emailSearch.getText().strip().toLowerCase(Locale.ROOT);
             int days = switch (period.getSelectedIndex()) { case 1 -> 7; case 2 -> 30; case 3 -> 90; default -> 0; };
             Instant threshold = days == 0 ? Instant.MIN : Instant.now().minus(days, ChronoUnit.DAYS);
             sorter.setRowFilter(new RowFilter<>() {
@@ -73,6 +82,8 @@ final class NewUserPanel extends JPanel {
                             if (Instant.parse(AdminData.text(user, "created_at")).isBefore(threshold)) return false;
                         } catch (RuntimeException error) { return false; }
                     }
+                    if (!email.isEmpty()
+                            && !AdminData.text(user, "email").toLowerCase(Locale.ROOT).contains(email)) return false;
                     if (query.isEmpty()) return true;
                     return AdminData.text(user, "display_name").toLowerCase(Locale.ROOT).contains(query)
                             || AdminData.text(user, "username").toLowerCase(Locale.ROOT).contains(query);
@@ -85,15 +96,19 @@ final class NewUserPanel extends JPanel {
                 case 1 -> keys.add(new javax.swing.RowSorter.SortKey(3, SortOrder.ASCENDING));
                 case 2 -> keys.add(new javax.swing.RowSorter.SortKey(0, SortOrder.ASCENDING));
                 case 3 -> keys.add(new javax.swing.RowSorter.SortKey(0, SortOrder.DESCENDING));
+                case 4 -> keys.add(new javax.swing.RowSorter.SortKey(2, SortOrder.ASCENDING));
+                case 5 -> keys.add(new javax.swing.RowSorter.SortKey(2, SortOrder.DESCENDING));
                 default -> keys.add(new javax.swing.RowSorter.SortKey(3, SortOrder.DESCENDING));
             }
             sorter.setSortKeys(keys);
         };
-        search.getDocument().addDocumentListener(new DocumentListener() {
+        DocumentListener textListener = new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { updateFilter.run(); }
             @Override public void removeUpdate(DocumentEvent event) { updateFilter.run(); }
             @Override public void changedUpdate(DocumentEvent event) { updateFilter.run(); }
-        });
+        };
+        search.getDocument().addDocumentListener(textListener);
+        emailSearch.getDocument().addDocumentListener(textListener);
         period.addActionListener(event -> updateFilter.run());
         order.addActionListener(event -> updateOrder.run());
         updateFilter.run();

@@ -1,6 +1,7 @@
 package com.javachat.user.ui.friends;
 
 import com.javachat.user.ui.ActionButton;
+import com.javachat.user.ui.EChatDialog;
 
 import com.javachat.user.ui.chat.ChatTheme;
 
@@ -61,8 +62,14 @@ public final class OnlineFriendsPanel extends JPanel {
     private final JLabel empty = new JLabel("", SwingConstants.CENTER);
     private final JLabel count = new JLabel();
     private final JButton message = new ActionButton("Nhắn tin", ActionButton.Style.PRIMARY);
+    private final JButton createGroup = new ActionButton("Tạo nhóm", ActionButton.Style.SECONDARY);
+    private final JButton block = new ActionButton("Chặn", ActionButton.Style.DANGER);
     private Consumer<User> openConversation = ignored -> { };
+    private Consumer<User> createGroupWith = ignored -> { };
+    private Consumer<User> blockFriend = ignored -> { };
     private boolean canOpenConversation;
+    private boolean canCreateGroup;
+    private boolean canBlockFriend;
 
     public OnlineFriendsPanel() {
         super(new BorderLayout(0, 20));
@@ -101,10 +108,20 @@ public final class OnlineFriendsPanel extends JPanel {
         empty.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         empty.setForeground(MUTED);
 
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         actions.setOpaque(false);
         message.setEnabled(false);
+        createGroup.setEnabled(false);
+        block.setEnabled(false);
         message.addActionListener(event -> openSelectedFriend());
+        createGroup.setToolTipText("Tạo nhóm chat với người bạn đang chọn");
+        createGroup.addActionListener(event -> {
+            User selected = list.getSelectedValue();
+            if (selected != null && canCreateGroup) createGroupWith.accept(selected);
+        });
+        block.addActionListener(event -> blockSelectedFriend());
+        actions.add(block);
+        actions.add(createGroup);
         actions.add(message);
         add(actions, BorderLayout.SOUTH);
         refresh();
@@ -151,6 +168,29 @@ public final class OnlineFriendsPanel extends JPanel {
         updateMessageButton();
     }
 
+    /** Opens group creation with the selected online friend already ticked. */
+    public void setCreateGroupListener(Consumer<User> listener) {
+        createGroupWith = listener == null ? ignored -> { } : listener;
+        canCreateGroup = listener != null;
+        updateMessageButton();
+    }
+
+    public void setBlockFriendListener(Consumer<User> listener) {
+        blockFriend = listener == null ? ignored -> { } : listener;
+        canBlockFriend = listener != null;
+        updateMessageButton();
+    }
+
+    private void blockSelectedFriend() {
+        User selected = list.getSelectedValue();
+        if (selected == null || !canBlockFriend) return;
+        if (EChatDialog.confirm(this, "Xác nhận chặn",
+                "Chặn " + name(selected) + " và hủy kết bạn? Hai người sẽ không thể nhắn tin 1-1."
+                        + " Lịch sử chat vẫn được giữ lại.",
+                "Chặn", true))
+            blockFriend.accept(selected);
+    }
+
     /** Online friends in the same order shown on this page. */
     public List<User> onlineUsers() {
         List<User> users = new ArrayList<>(model.size());
@@ -187,7 +227,10 @@ public final class OnlineFriendsPanel extends JPanel {
     }
 
     private void updateMessageButton() {
-        message.setEnabled(canOpenConversation && list.getSelectedValue() != null);
+        boolean hasSelection = list.getSelectedValue() != null;
+        message.setEnabled(canOpenConversation && hasSelection);
+        createGroup.setEnabled(canCreateGroup && hasSelection);
+        block.setEnabled(canBlockFriend && hasSelection);
     }
 
     private static String name(User user) {

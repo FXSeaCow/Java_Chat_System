@@ -224,7 +224,7 @@ public final class MainFrame extends JFrame {
             if (unlockGroups != null) unlockGroups.run();
             else showDetail(groupCreate);
         });
-        peopleSearch.setGroupListener(user -> {
+        Consumer<User> createGroupWith = user -> {
             if (unlockGroups != null) {
                 unlockGroups.run();
                 return;
@@ -232,7 +232,9 @@ public final class MainFrame extends JFrame {
             showChats();
             showDetail(groupCreate);
             groupCreate.preselectMember(user.id());
-        });
+        };
+        peopleSearch.setGroupListener(createGroupWith);
+        onlineFriends.setCreateGroupListener(createGroupWith);
 
     }
 
@@ -681,6 +683,7 @@ public final class MainFrame extends JFrame {
 
     public void setBlockFriendListener(Consumer<User> listener) {
         friends.setBlockFriendListener(listener);
+        onlineFriends.setBlockFriendListener(listener);
     }
 
     public void setUnblockUserListener(Consumer<User> listener) {

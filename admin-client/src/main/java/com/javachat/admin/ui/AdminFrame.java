@@ -187,7 +187,7 @@ public final class AdminFrame extends JFrame {
                 this::confirmReportAndBlock), "reports");
         cards.add(new UserManagementPanel(AdminData.rows(snapshot, "users"),
                 api, this::updateUserStatus,
-                this::createUser, this::editUser, this::deleteUser), "users");
+                this::createUser, this::editUser, this::deleteUser, this::resetUserPassword), "users");
         cards.add(new FriendStatisticsPanel(AdminData.rows(snapshot, "friendStats")), "friend-stats");
         cards.add(new NewUserPanel(AdminData.rows(snapshot, "newUsers")), "new-users");
         cards.add(new ActiveUserPanel(AdminData.rows(snapshot, "activeUsers"),
@@ -260,6 +260,23 @@ public final class AdminFrame extends JFrame {
 
     private void deleteUser(long userId) {
         runUserChange(() -> api.deleteUser(userId));
+    }
+
+    private void resetUserPassword(long userId) {
+        new SwingWorker<Void, Void>() {
+            @Override protected Void doInBackground() throws Exception { api.resetUserPassword(userId); return null; }
+            @Override protected void done() {
+                try {
+                    get();
+                    AdminDialog.notice(AdminFrame.this, "Đã gửi mật khẩu mới",
+                            "Mật khẩu ngẫu nhiên đã được gửi tới email của người dùng. "
+                                    + "Các phiên đăng nhập hiện tại đã kết thúc.", AdminDialog.Kind.INFO);
+                    refresh();
+                }
+                catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+                catch (ExecutionException error) { showError(error.getCause()); }
+            }
+        }.execute();
     }
 
     private void runUserChange(UserChange action) {

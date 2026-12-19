@@ -88,7 +88,8 @@ final class UserManagementPanel extends JPanel {
                         BiConsumer<Long, String> onStatusChange,
                         Consumer<AdminUserDialog.Input> onCreate,
                         BiConsumer<Long, AdminUserDialog.Input> onEdit,
-                        Consumer<Long> onDelete) {
+                        Consumer<Long> onDelete,
+                        Consumer<Long> onResetPassword) {
         setLayout(new BorderLayout());
         JTable table = AdminTheme.table(AdminData.table(users, row -> new Object[] {
                 AdminData.text(row, "display_name"), AdminData.text(row, "username"),
@@ -113,6 +114,11 @@ final class UserManagementPanel extends JPanel {
         JTextField search = AdminTheme.searchField("Tìm theo họ tên hoặc tên đăng nhập");
         search.setPreferredSize(new Dimension(360, 40));
         filters.add(search);
+        javax.swing.JComboBox<String> statusFilter = new javax.swing.JComboBox<>(
+                new String[] {"Mọi trạng thái", "Hoạt động", "Bị khóa"});
+        AdminTheme.styleComboBox(statusFilter);
+        statusFilter.getAccessibleContext().setAccessibleName("Lọc theo trạng thái tài khoản");
+        filters.add(statusFilter);
         toolbar.add(filters, BorderLayout.NORTH);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setOpaque(false);
@@ -129,12 +135,15 @@ final class UserManagementPanel extends JPanel {
         JButton delete = AdminTheme.button("Xóa người dùng", false);
         JButton block = AdminTheme.button("Khóa tài khoản", false);
         JButton unblock = AdminTheme.button("Mở khóa", false);
+        JButton resetPassword = AdminTheme.button("Khởi tạo lại mật khẩu", false);
+        resetPassword.setEnabled(false);
         edit.setEnabled(false);
         delete.setEnabled(false);
         block.setEnabled(false);
         unblock.setEnabled(false);
         actions.add(create);
         actions.add(edit);
+        actions.add(resetPassword);
         actions.add(delete);
         actions.add(block);
         actions.add(unblock);
@@ -144,9 +153,13 @@ final class UserManagementPanel extends JPanel {
         JLabel summary = new JLabel();
         Runnable updateFilter = () -> {
             String query = search.getText().trim().toLowerCase(Locale.ROOT);
+            String wantedStatus = switch (statusFilter.getSelectedIndex()) {
+                case 1 -> "ACTIVE"; case 2 -> "BLOCKED"; default -> null;
+            };
             sorter.setRowFilter(new RowFilter<TableModel, Integer>() {
                 @Override public boolean include(Entry<? extends TableModel, ? extends Integer> entry) {
                     Map<String, Object> user = users.get(entry.getIdentifier());
+                    if (wantedStatus != null && !wantedStatus.equals(AdminData.text(user, "status"))) return false;
                     return AdminData.text(user, "display_name").toLowerCase(Locale.ROOT).contains(query)
                             || AdminData.text(user, "username").toLowerCase(Locale.ROOT).contains(query);
                 }
@@ -160,6 +173,7 @@ final class UserManagementPanel extends JPanel {
             @Override public void changedUpdate(DocumentEvent event) { updateFilter.run(); }
         };
         search.getDocument().addDocumentListener(listener);
+        statusFilter.addActionListener(event -> updateFilter.run());
         updateFilter.run();
         table.getSelectionModel().addListSelectionListener(event -> {
             if (event.getValueIsAdjusting()) return;
@@ -169,6 +183,7 @@ final class UserManagementPanel extends JPanel {
             edit.setEnabled(selected >= 0);
             details.setEnabled(selected >= 0);
             delete.setEnabled(selected >= 0);
+            resetPassword.setEnabled(selected >= 0);
             block.setEnabled("ACTIVE".equals(status));
             unblock.setEnabled("BLOCKED".equals(status));
         });
@@ -195,6 +210,17 @@ final class UserManagementPanel extends JPanel {
                     "Xóa người dùng");
             if (confirmed) onDelete.accept(AdminData.number(user, "id"));
         });
+        resetPassword.addActionListener(event -> {
+            int selected = table.getSelectedRow();
+            if (selected < 0) return;
+            Map<String, Object> user = users.get(table.convertRowIndexToModel(selected));
+            boolean confirmed = AdminDialog.confirm(this, "Khởi tạo lại mật khẩu",
+                    "Tạo mật khẩu ngẫu nhiên mới cho " + AdminData.text(user, "display_name")
+                            + " và gửi tới " + AdminData.text(user, "email") + "?\n"
+                            + "Mật khẩu cũ sẽ không còn dùng được và các phiên đăng nhập hiện tại sẽ kết thúc.",
+                    "Gửi mật khẩu mới");
+            if (confirmed) onResetPassword.accept(AdminData.number(user, "id"));
+        });
         block.addActionListener(event -> changeStatus(table, users, onStatusChange, "BLOCKED"));
         unblock.addActionListener(event -> changeStatus(table, users, onStatusChange, "ACTIVE"));
 
@@ -202,7 +228,7 @@ final class UserManagementPanel extends JPanel {
         surface.add(AdminTheme.scroll(table), BorderLayout.CENTER);
         surface.add(summary, BorderLayout.SOUTH);
         add(AdminTheme.page("Quản lý người dùng",
-                "Tìm kiếm và quản lý tài khoản. Nhấn Họ tên hoặc Ngày tạo để sắp xếp.", surface));
+                "Tìm kiếm, lọc theo trạng thái và quản lý tài khoản. Nhấn Họ tên hoặc Ngày tạo để sắp xếp.", surface));
     }
 
     private void changeStatus(JTable table, List<Map<String, Object>> users,

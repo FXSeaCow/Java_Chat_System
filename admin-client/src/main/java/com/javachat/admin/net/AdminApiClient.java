@@ -78,6 +78,10 @@ public final class AdminApiClient {
         request("POST", "/api/admin/users/update", body);
     }
 
+    public void resetUserPassword(long userId) throws IOException {
+        request("POST", "/api/admin/users/reset-password", Map.of("userId", userId));
+    }
+
     public void deleteUser(long userId) throws IOException {
         request("POST", "/api/admin/users/delete", Map.of("userId", userId));
     }

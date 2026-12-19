@@ -356,6 +356,27 @@ public class ServerApp implements DisposableBean {
                     respond(response, 200, Map.of("ok", true));
                     return;
                 }
+                if ("/api/admin/users/reset-password".equals(path)) {
+                    long userId = number(body, "userId");
+                    try {
+                        new AdminRepository(databaseConfig).resetPassword(userId, (email, password) ->
+                                resetOtp.sendEmail(email, "Mật khẩu mới của bạn trên E-Chat",
+                                        "Quản trị viên đã khởi tạo lại mật khẩu cho tài khoản của bạn.\n"
+                                                + "Mật khẩu mới: " + password + "\n"
+                                                + "Hãy đăng nhập bằng mật khẩu này, sau đó đổi lại mật khẩu."));
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        respond(response, 503, Map.of("error", "Chưa thể gửi email. Vui lòng thử lại."));
+                        return;
+                    } catch (IOException error) {
+                        System.err.println("Admin password reset email: " + error.getMessage());
+                        respond(response, 503, Map.of("error", "Chưa thể gửi email. Mật khẩu chưa bị thay đổi."));
+                        return;
+                    }
+                    PRESENCE.offlineUser(userId);
+                    respond(response, 200, Map.of("ok", true));
+                    return;
+                }
                 if ("/api/admin/users/delete".equals(path)) {
                     long userId = number(body, "userId");
                     new AdminRepository(databaseConfig).deleteUser(userId);

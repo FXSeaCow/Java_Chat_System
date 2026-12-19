@@ -47,8 +47,12 @@ final class SpamReportPanel extends JPanel {
         toolbar.setOpaque(false);
         JPanel filters = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         filters.setOpaque(false);
-        JTextField search = AdminTheme.searchField("Lọc theo tên hoặc tên đăng nhập");
+        JTextField search = AdminTheme.searchField("Lọc theo tên, tên đăng nhập hoặc email");
         search.setPreferredSize(new java.awt.Dimension(230, 40));
+        search.setToolTipText("Lọc theo tên, tên đăng nhập hoặc email của người bị báo cáo / người báo cáo");
+        JTextField emailSearch = AdminTheme.searchField("Lọc theo email");
+        emailSearch.setPreferredSize(new java.awt.Dimension(210, 40));
+        emailSearch.setToolTipText("Lọc theo email người bị báo cáo hoặc người báo cáo");
         JComboBox<String> filter = new JComboBox<>(new String[] {"Tất cả báo cáo", "Chờ xử lý", "Đã xem", "Bỏ qua"});
         AdminTheme.styleComboBox(filter);
         filter.getAccessibleContext().setAccessibleName("Lọc trạng thái báo cáo");
@@ -56,15 +60,17 @@ final class SpamReportPanel extends JPanel {
         AdminTheme.styleComboBox(period);
         JComboBox<String> order = new JComboBox<>(new String[] {"Mới nhất", "Cũ nhất", "Tên A–Z", "Tên Z–A"});
         AdminTheme.styleComboBox(order);
-        Runnable applyFilter = () -> applyFilter(sorter, reports, search.getText(), filter.getSelectedIndex(),
-                period.getSelectedIndex());
+        Runnable applyFilter = () -> applyFilter(sorter, reports, search.getText(), emailSearch.getText(),
+                filter.getSelectedIndex(), period.getSelectedIndex());
         filter.addActionListener(event -> applyFilter.run());
         period.addActionListener(event -> applyFilter.run());
-        search.getDocument().addDocumentListener(new DocumentListener() {
+        DocumentListener textListener = new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { applyFilter.run(); }
             @Override public void removeUpdate(DocumentEvent event) { applyFilter.run(); }
             @Override public void changedUpdate(DocumentEvent event) { applyFilter.run(); }
-        });
+        };
+        search.getDocument().addDocumentListener(textListener);
+        emailSearch.getDocument().addDocumentListener(textListener);
         order.addActionListener(event -> sorter.setSortKeys(List.of(switch (order.getSelectedIndex()) {
             case 1 -> new RowSorter.SortKey(6, javax.swing.SortOrder.ASCENDING);
             case 2 -> new RowSorter.SortKey(3, javax.swing.SortOrder.ASCENDING);
@@ -73,6 +79,7 @@ final class SpamReportPanel extends JPanel {
         })));
         order.setSelectedIndex(0);
         filters.add(search);
+        filters.add(emailSearch);
         filters.add(filter);
         filters.add(period);
         toolbar.add(filters);
@@ -99,9 +106,10 @@ final class SpamReportPanel extends JPanel {
     }
 
     private static void applyFilter(TableRowSorter<DefaultTableModel> sorter,
-                                    List<Map<String, Object>> reports, String rawQuery,
+                                    List<Map<String, Object>> reports, String rawQuery, String rawEmail,
                                     int statusIndex, int periodIndex) {
         String query = rawQuery.trim().toLowerCase(Locale.ROOT);
+        String email = rawEmail.trim().toLowerCase(Locale.ROOT);
         String status = switch (statusIndex) {
             case 1 -> "PENDING"; case 2 -> "REVIEWED"; case 3 -> "DISMISSED"; default -> null;
         };
@@ -116,9 +124,13 @@ final class SpamReportPanel extends JPanel {
                         if (Instant.parse(AdminData.text(report, "created_at")).isBefore(threshold)) return false;
                     } catch (RuntimeException error) { return false; }
                 }
+                String targetEmail = AdminData.text(report, "target_email").toLowerCase(Locale.ROOT);
+                String reporterEmail = AdminData.text(report, "reporter_email").toLowerCase(Locale.ROOT);
+                if (!email.isEmpty() && !targetEmail.contains(email) && !reporterEmail.contains(email)) return false;
                 return query.isEmpty()
                         || AdminData.text(report, "target_name").toLowerCase(Locale.ROOT).contains(query)
-                        || AdminData.text(report, "target_username").toLowerCase(Locale.ROOT).contains(query);
+                        || AdminData.text(report, "target_username").toLowerCase(Locale.ROOT).contains(query)
+                        || targetEmail.contains(query) || reporterEmail.contains(query);
             }
         });
     }
@@ -137,6 +149,9 @@ final class SpamReportPanel extends JPanel {
                 && "ACTIVE".equals(AdminData.text(report, "target_status"));
         javax.swing.JTextArea evidence = new javax.swing.JTextArea(
                 "Tài khoản bị báo cáo: @" + AdminData.text(report, "target_username")
+                        + " · " + AdminData.text(report, "target_email")
+                        + "\nNgười báo cáo: " + AdminData.text(report, "reporter_name")
+                        + " · " + AdminData.text(report, "reporter_email")
                         + "\nLý do: " + AdminData.text(report, "reason")
                         + "\n\nGhi chú người báo cáo:\n" + evidenceText(report, "details")
                         + "\n\nTin nhắn #" + AdminData.number(report, "evidence_message_id")
