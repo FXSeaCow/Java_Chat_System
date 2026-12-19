@@ -62,16 +62,21 @@ final class GroupListPanel extends JPanel {
     private void showSelection(JTable table, List<Map<String, Object>> groups) {
         int row = table.getSelectedRow();
         if (row < 0) {
-            JOptionPane.showMessageDialog(this, "Hãy chọn một nhóm trong danh sách.", "Chưa chọn nhóm", JOptionPane.INFORMATION_MESSAGE);
+            AdminTheme.showMessageDialog(this, "Hãy chọn một nhóm trong danh sách.", "Chưa chọn nhóm", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
         Map<String, Object> group = groups.get(table.convertRowIndexToModel(row));
-        JOptionPane.showMessageDialog(this,
+        javax.swing.JTextArea details = new javax.swing.JTextArea(
                 "Nhóm: " + AdminData.text(group, "name")
                         + "\nChủ nhóm: " + AdminData.text(group, "owner_name")
                         + "\nNgày tạo: " + AdminData.time(group, "created_at")
                         + "\nMô tả: " + AdminData.text(group, "description")
-                        + "\n\nThành viên và quản trị viên:\n" + AdminData.text(group, "member_details"),
-                "Chi tiết nhóm", JOptionPane.INFORMATION_MESSAGE);
+                        + "\n\nThành viên và quản trị viên:\n" + AdminData.text(group, "member_details"), 13, 44);
+        details.setEditable(false);
+        details.setLineWrap(true);
+        details.setWrapStyleWord(true);
+        details.setMargin(new java.awt.Insets(14, 16, 14, 16));
+        details.setCaretPosition(0);
+        AdminTheme.showMessageDialog(this, AdminTheme.scroll(details), "Chi tiết nhóm", JOptionPane.PLAIN_MESSAGE);
     }
 }

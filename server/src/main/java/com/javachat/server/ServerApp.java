@@ -241,6 +241,13 @@ public final class ServerApp {
                     respond(exchange, 200, Map.of("ok", true));
                     return;
                 }
+                if ("/api/admin/reports/confirm-and-block".equals(path)) {
+                    long userId = new AdminRepository(databaseConfig)
+                            .confirmReportAndBlock(number(body, "reportId"), adminId);
+                    PRESENCE.offlineUser(userId);
+                    respond(exchange, 200, Map.of("ok", true));
+                    return;
+                }
                 if ("/api/admin/reports/status".equals(path)) {
                     new AdminRepository(databaseConfig).updateReport(
                             number(body, "reportId"), adminId, string(body, "status"));
@@ -255,10 +262,29 @@ public final class ServerApp {
                     respond(exchange, 200, Map.of("ok", true));
                     return;
                 }
+                if ("/api/admin/users/login-history".equals(path)) {
+                    respond(exchange, 200, Map.of("loginHistory",
+                            new AdminRepository(databaseConfig).userLoginHistory(number(body, "userId"))));
+                    return;
+                }
+                if ("/api/admin/activity/range".equals(path)) {
+                    java.time.OffsetDateTime start;
+                    java.time.OffsetDateTime end;
+                    try {
+                        start = java.time.OffsetDateTime.parse(string(body, "start"));
+                        end = java.time.OffsetDateTime.parse(string(body, "end"));
+                    } catch (java.time.format.DateTimeParseException error) {
+                        throw new IllegalArgumentException("Khoảng thời gian không hợp lệ.");
+                    }
+                    respond(exchange, 200, Map.of("activeUsers",
+                            new AdminRepository(databaseConfig).activityInRange(start, end)));
+                    return;
+                }
                 if ("/api/admin/users/create".equals(path)) {
                     long createdId = new AdminRepository(databaseConfig).createUser(
                             string(body, "displayName"), string(body, "username"),
-                            string(body, "email"), string(body, "password"));
+                            string(body, "email"), string(body, "password"), optionalText(body, "address"),
+                            optionalText(body, "birthDate"), optionalText(body, "gender"));
                     respond(exchange, 201, Map.of("userId", createdId));
                     return;
                 }
@@ -266,7 +292,8 @@ public final class ServerApp {
                     long userId = number(body, "userId");
                     String password = optionalText(body, "password");
                     new AdminRepository(databaseConfig).updateUser(userId, string(body, "displayName"),
-                            string(body, "username"), string(body, "email"), password);
+                            string(body, "username"), string(body, "email"), password,
+                            optionalText(body, "address"), optionalText(body, "birthDate"), optionalText(body, "gender"));
                     if (password != null) PRESENCE.offlineUser(userId);
                     respond(exchange, 200, Map.of("ok", true));
                     return;

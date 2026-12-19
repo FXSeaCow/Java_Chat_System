@@ -32,7 +32,6 @@ import java.awt.GraphicsEnvironment;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.GridLayout;
-import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.FocusAdapter;
@@ -40,7 +39,6 @@ import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.awt.geom.Arc2D;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.util.Objects;
@@ -64,6 +62,7 @@ public final class LoginFrame extends JFrame {
     private static final Font BODY = new Font(Font.SANS_SERIF, Font.PLAIN, 15);
     private static final Font MEDIUM = new Font(Font.SANS_SERIF, Font.BOLD, 15);
     private static final int AUTH_CARD_DEFAULT_HEIGHT = 360;
+    private static final int AUTH_CARD_LOGIN_HEIGHT = 270;
     private static final int AUTH_CARD_FORGOT_HEIGHT = 230;
 
     private final Runnable onAuthenticated;
@@ -186,7 +185,7 @@ public final class LoginFrame extends JFrame {
         form.add(Box.createVerticalStrut(12));
         authCards.setOpaque(false);
         authCards.setAlignmentX(LEFT_ALIGNMENT);
-        setAuthCardHeight(AUTH_CARD_DEFAULT_HEIGHT);
+        setAuthCardHeight(AUTH_CARD_LOGIN_HEIGHT);
         authCards.add(buildLoginCard(), "login");
         authCards.add(buildRegistrationCard(), "register");
         authCards.add(buildForgotPasswordCard(), "forgot");
@@ -207,17 +206,6 @@ public final class LoginFrame extends JFrame {
 
     private JPanel buildLoginCard() {
         JPanel card = verticalCard();
-        RoundedButton google = new RoundedButton("Tiếp tục với Google", false);
-        google.setIcon(new GoogleIcon());
-        google.setIconTextGap(14);
-        google.setAlignmentX(LEFT_ALIGNMENT);
-        google.setMaximumSize(new Dimension(Integer.MAX_VALUE, 50));
-        google.getAccessibleContext().setAccessibleDescription("Đăng nhập bằng tài khoản Google");
-        google.addActionListener(event -> setStatus("Google Sign-In sẽ được kết nối với máy chủ sau.", false));
-        card.add(google);
-        card.add(Box.createVerticalStrut(10));
-        card.add(divider());
-        card.add(Box.createVerticalStrut(10));
         card.add(fieldLabel("Email hoặc tên đăng nhập"));
         card.add(Box.createVerticalStrut(5));
         configureField(loginField, "Email hoặc tên đăng nhập");
@@ -404,7 +392,7 @@ public final class LoginFrame extends JFrame {
         }
         forgotPasswordMode = false;
         signUpMode = signUp;
-        setAuthCardHeight(AUTH_CARD_DEFAULT_HEIGHT);
+        setAuthCardHeight(signUp ? AUTH_CARD_DEFAULT_HEIGHT : AUTH_CARD_LOGIN_HEIGHT);
         setTitle(signUp ? "Java Chat - Đăng ký" : "Java Chat - Đăng nhập");
         modeSwitch.setVisible(true);
         modeSwitch.setSignUp(signUp);
@@ -791,34 +779,6 @@ public final class LoginFrame extends JFrame {
         return label;
     }
 
-    private static JPanel divider() {
-        JPanel row = new JPanel(new GridBagLayout());
-        row.setOpaque(false);
-        row.setAlignmentX(LEFT_ALIGNMENT);
-        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 22));
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.gridy = 0;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1;
-        JPanel left = new JPanel();
-        left.setBackground(BORDER);
-        left.setPreferredSize(new Dimension(1, 1));
-        row.add(left, gbc);
-        gbc.weightx = 0;
-        gbc.insets = new Insets(0, 12, 0, 12);
-        JLabel text = new JLabel("HOẶC TIẾP TỤC VỚI");
-        text.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-        text.setForeground(MUTED);
-        row.add(text, gbc);
-        gbc.weightx = 1;
-        gbc.insets = new Insets(0, 0, 0, 0);
-        JPanel right = new JPanel();
-        right.setBackground(BORDER);
-        right.setPreferredSize(new Dimension(1, 1));
-        row.add(right, gbc);
-        return row;
-    }
-
     private static JButton linkButton(String text) {
         JButton button = new JButton(text);
         button.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
@@ -1201,27 +1161,4 @@ public final class LoginFrame extends JFrame {
         }
     }
 
-    private static final class GoogleIcon implements javax.swing.Icon {
-        @Override public int getIconWidth() { return 24; }
-        @Override public int getIconHeight() { return 24; }
-
-        @Override
-        public void paintIcon(java.awt.Component component, Graphics graphics, int x, int y) {
-            Graphics2D g = (Graphics2D) graphics.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setStroke(new BasicStroke(4, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
-            g.setColor(new Color(66, 133, 244));
-            g.draw(new Arc2D.Double(x + 2, y + 2, 19, 19, -45, 95, Arc2D.OPEN));
-            g.setColor(new Color(52, 168, 83));
-            g.draw(new Arc2D.Double(x + 2, y + 2, 19, 19, 50, 78, Arc2D.OPEN));
-            g.setColor(new Color(251, 188, 5));
-            g.draw(new Arc2D.Double(x + 2, y + 2, 19, 19, 128, 70, Arc2D.OPEN));
-            g.setColor(new Color(234, 67, 53));
-            g.draw(new Arc2D.Double(x + 2, y + 2, 19, 19, 198, 117, Arc2D.OPEN));
-            g.setColor(new Color(66, 133, 244));
-            g.setStroke(new BasicStroke(4));
-            g.drawLine(x + 13, y + 12, x + 22, y + 12);
-            g.dispose();
-        }
-    }
 }

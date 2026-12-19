@@ -28,9 +28,65 @@ import java.util.function.Consumer;
 
 /** Live account list with USER account management and moderation. */
 final class UserManagementPanel extends JPanel {
+    private void showDetails(Map<String, Object> user, com.javachat.admin.net.AdminApiClient api) {
+        String gender = switch (AdminData.text(user, "gender")) {
+            case "MALE" -> "Nam";
+            case "FEMALE" -> "Nữ";
+            case "OTHER" -> "Khác";
+            default -> "Chưa cung cấp";
+        };
+        javax.swing.JTextArea profile = new javax.swing.JTextArea(
+                "Họ tên: " + AdminData.text(user, "display_name")
+                        + "\nTên đăng nhập: " + AdminData.text(user, "username")
+                        + "\nEmail: " + AdminData.text(user, "email")
+                        + "\nĐịa chỉ: " + java.util.Objects.toString(user.get("address"), "Chưa cung cấp")
+                        + "\nNgày sinh: " + java.util.Objects.toString(user.get("date_of_birth"), "Chưa cung cấp")
+                        + "\nGiới tính: " + gender);
+        javax.swing.JTextArea friends = new javax.swing.JTextArea(
+                java.util.Objects.toString(user.get("friends"), "Chưa có bạn bè"));
+        profile.setEditable(false);
+        friends.setEditable(false);
+        profile.setMargin(new java.awt.Insets(14, 16, 14, 16));
+        friends.setMargin(new java.awt.Insets(14, 16, 14, 16));
+        profile.setLineWrap(true);
+        profile.setWrapStyleWord(true);
+        friends.setLineWrap(true);
+        friends.setWrapStyleWord(true);
+        profile.setCaretPosition(0);
+        friends.setCaretPosition(0);
+        long userId = AdminData.number(user, "id");
+        javax.swing.JTabbedPane tabs = new javax.swing.JTabbedPane();
+        tabs.addTab("Hồ sơ", AdminTheme.scroll(profile));
+        tabs.addTab("Bạn bè", AdminTheme.scroll(friends));
+        JPanel history = new JPanel(new BorderLayout());
+        history.add(new JLabel("Đang tải lịch sử đăng nhập…"), BorderLayout.NORTH);
+        tabs.addTab("Lịch sử đăng nhập", history);
+        tabs.setPreferredSize(new Dimension(760, 440));
+        new javax.swing.SwingWorker<List<Map<String, Object>>, Void>() {
+            @Override protected List<Map<String, Object>> doInBackground() throws Exception {
+                return AdminData.rows(api.userLoginHistory(userId), "loginHistory");
+            }
+
+            @Override protected void done() {
+                history.removeAll();
+                try {
+                    history.add(new LoginHistoryPanel(get(), false), BorderLayout.CENTER);
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    history.add(new JLabel("Đã dừng tải lịch sử đăng nhập."));
+                } catch (java.util.concurrent.ExecutionException error) {
+                    history.add(new JLabel("Không tải được lịch sử đăng nhập."));
+                }
+                history.revalidate();
+                history.repaint();
+            }
+        }.execute();
+        AdminTheme.showMessageDialog(this, tabs, "Thông tin người dùng", JOptionPane.PLAIN_MESSAGE);
+    }
     private static final DateTimeFormatter CREATED_AT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
 
-    UserManagementPanel(List<Map<String, Object>> users, BiConsumer<Long, String> onStatusChange,
+    UserManagementPanel(List<Map<String, Object>> users, com.javachat.admin.net.AdminApiClient api,
+                        BiConsumer<Long, String> onStatusChange,
                         Consumer<AdminUserDialog.Input> onCreate,
                         BiConsumer<Long, AdminUserDialog.Input> onEdit,
                         Consumer<Long> onDelete) {
@@ -61,6 +117,14 @@ final class UserManagementPanel extends JPanel {
         toolbar.add(filters, BorderLayout.NORTH);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setOpaque(false);
+        JButton details = AdminTheme.button("Hồ sơ và lịch sử", false);
+        details.setEnabled(false);
+        details.addActionListener(event -> {
+            int selected = table.getSelectedRow();
+            if (selected < 0) return;
+            showDetails(users.get(table.convertRowIndexToModel(selected)), api);
+        });
+        filters.add(details);
         JButton create = AdminTheme.button("Thêm người dùng", true);
         JButton edit = AdminTheme.button("Cập nhật", false);
         JButton delete = AdminTheme.button("Xóa người dùng", false);
@@ -104,6 +168,7 @@ final class UserManagementPanel extends JPanel {
             String status = selected < 0 ? "" : AdminData.text(
                     users.get(table.convertRowIndexToModel(selected)), "status");
             edit.setEnabled(selected >= 0);
+            details.setEnabled(selected >= 0);
             delete.setEnabled(selected >= 0);
             block.setEnabled("ACTIVE".equals(status));
             unblock.setEnabled("BLOCKED".equals(status));
@@ -123,7 +188,7 @@ final class UserManagementPanel extends JPanel {
             int selected = table.getSelectedRow();
             if (selected < 0) return;
             Map<String, Object> user = users.get(table.convertRowIndexToModel(selected));
-            int answer = JOptionPane.showConfirmDialog(this,
+            int answer = AdminTheme.showConfirmDialog(this,
                     "Xóa tài khoản " + AdminData.text(user, "display_name") + " ("
                             + AdminData.text(user, "username") + ")?\n"
                             + "Tài khoản sẽ không thể đăng nhập và sẽ biến mất khỏi danh sách. "
@@ -147,7 +212,7 @@ final class UserManagementPanel extends JPanel {
         if (selected < 0) return;
         Map<String, Object> user = users.get(table.convertRowIndexToModel(selected));
         if ("BLOCKED".equals(status)) {
-            int answer = JOptionPane.showConfirmDialog(this,
+            int answer = AdminTheme.showConfirmDialog(this,
                     "Khóa tài khoản " + AdminData.text(user, "display_name")
                             + "? Các phiên đăng nhập hiện tại sẽ kết thúc.",
                     "Xác nhận khóa tài khoản", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);

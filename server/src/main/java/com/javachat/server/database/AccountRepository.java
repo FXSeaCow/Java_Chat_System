@@ -35,6 +35,11 @@ public final class AccountRepository {
 
     public long registerWithUsername(String displayName, String username, String email, String password)
             throws SQLException {
+        return registerWithUsername(displayName, username, email, password, null, null, null);
+    }
+
+    long registerWithUsername(String displayName, String username, String email, String password,
+                              String address, java.time.LocalDate birthDate, String gender) throws SQLException {
         String name = displayName.strip();
         String normalizedUsername = username.strip();
         String normalizedEmail = email.strip().toLowerCase(Locale.ROOT);
@@ -57,13 +62,16 @@ public final class AccountRepository {
 
         try (Connection connection = config.openConnection();
              PreparedStatement statement = connection.prepareStatement("""
-                     INSERT INTO public.users (username, email, password_hash, display_name)
-                     VALUES (?, ?, ?, ?) RETURNING id
+                     INSERT INTO public.users (username, email, password_hash, display_name, address, date_of_birth, gender)
+                     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
                      """)) {
             statement.setString(1, normalizedUsername);
             statement.setString(2, normalizedEmail);
             statement.setString(3, hashPassword(connection, password));
             statement.setString(4, name);
+            statement.setString(5, address);
+            statement.setObject(6, birthDate);
+            statement.setString(7, gender);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) throw new SQLException("Registration returned no user ID");
                 return result.getLong(1);

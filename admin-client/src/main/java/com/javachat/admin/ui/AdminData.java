@@ -86,15 +86,17 @@ final class AdminData {
     }
 
     static void bindDateFilter(JTextField search, JComboBox<String> period, TableRowSorter<?> sorter,
-                               List<Map<String, Object>> source, String timeKey) {
+                               List<Map<String, Object>> source, String timeKey, JComboBox<String> role) {
         Runnable update = () -> {
             String query = search.getText().trim().toLowerCase(java.util.Locale.ROOT);
             int days = switch (period.getSelectedIndex()) { case 1 -> 7; case 2 -> 30; default -> 0; };
+            String selectedRole = switch (role.getSelectedIndex()) { case 1 -> "ADMIN"; case 2 -> "USER"; default -> ""; };
             Instant threshold = days == 0 ? Instant.MIN : Instant.now().minus(days, ChronoUnit.DAYS);
             sorter.setRowFilter(new RowFilter<TableModel, Integer>() {
                 @Override public boolean include(Entry<? extends TableModel, ? extends Integer> entry) {
                     int row = entry.getIdentifier();
                     if (row >= source.size()) return false;
+                    if (!selectedRole.isEmpty() && !selectedRole.equals(text(source.get(row), "role"))) return false;
                     if (days != 0) {
                         try {
                             if (Instant.parse(text(source.get(row), timeKey)).isBefore(threshold)) return false;
@@ -115,5 +117,6 @@ final class AdminData {
             @Override public void changedUpdate(DocumentEvent event) { update.run(); }
         });
         period.addActionListener(event -> update.run());
+        role.addActionListener(event -> update.run());
     }
 }
