@@ -42,23 +42,38 @@ public final class AdminApiClient {
         return request("GET", "/api/admin/snapshot", null);
     }
 
+    public Map<String, Object> activityInRange(String start, String end) throws IOException {
+        return request("POST", "/api/admin/activity/range", Map.of("start", start, "end", end));
+    }
+
+    public Map<String, Object> userLoginHistory(long userId) throws IOException {
+        return request("POST", "/api/admin/users/login-history", Map.of("userId", userId));
+    }
+
     public void updateReport(long reportId, String status) throws IOException {
         request("POST", "/api/admin/reports/status", Map.of("reportId", reportId, "status", status));
+    }
+
+    public void confirmReportAndBlock(long reportId) throws IOException {
+        request("POST", "/api/admin/reports/confirm-and-block", Map.of("reportId", reportId));
     }
 
     public void updateUserStatus(long userId, String status) throws IOException {
         request("POST", "/api/admin/users/status", Map.of("userId", userId, "status", status));
     }
 
-    public void createUser(String displayName, String username, String email, String password) throws IOException {
+    public void createUser(String displayName, String username, String email, String password,
+                           String address, String birthDate, String gender) throws IOException {
         request("POST", "/api/admin/users/create", Map.of(
-                "displayName", displayName, "username", username, "email", email, "password", password));
+                "displayName", displayName, "username", username, "email", email, "password", password,
+                "address", address, "birthDate", birthDate, "gender", gender));
     }
 
     public void updateUser(long userId, String displayName, String username, String email,
-                           String password) throws IOException {
+                           String password, String address, String birthDate, String gender) throws IOException {
         Map<String, Object> body = new LinkedHashMap<>(Map.of(
-                "userId", userId, "displayName", displayName, "username", username, "email", email));
+                "userId", userId, "displayName", displayName, "username", username, "email", email,
+                "address", address, "birthDate", birthDate, "gender", gender));
         if (password != null) body.put("password", password);
         request("POST", "/api/admin/users/update", body);
     }

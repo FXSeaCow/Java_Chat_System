@@ -71,7 +71,7 @@ class AdminDialog extends JDialog {
         int w = Math.min(width, bounds.width - insets.left - insets.right - 28);
         int maxHeight = bounds.height - insets.top - insets.bottom - 32;
         int available = maxHeight - card.getPreferredSize().height - 18;
-        if (kind != Kind.USER) available = Math.min(available, 360);
+        if (body instanceof javax.swing.text.JTextComponent) available = Math.min(available, 360);
         body.setSize(w - 52, Short.MAX_VALUE);
         int height = body.getPreferredSize().height;
         JScrollPane scroll = new JScrollPane(body, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
@@ -152,6 +152,20 @@ class AdminDialog extends JDialog {
         } catch (javax.swing.text.BadLocationException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    static boolean panel(Component parent, String title, JComponent content, String action,
+                         boolean destructive, int width) {
+        AdminDialog dialog = new AdminDialog(SwingUtilities.getWindowAncestor(parent), title,
+                destructive ? Kind.WARNING : Kind.INFO, width);
+        JButton done = destructive ? dangerButton(action) : button(action == null ? "Đóng" : action, true);
+        done.addActionListener(e -> {
+            dialog.accepted = true;
+            dialog.dispose();
+        });
+        dialog.content(content, done, action != null, destructive);
+        dialog.open();
+        return dialog.accepted;
     }
 
     static void notice(Component parent, String title, String message, Kind kind) {

@@ -50,6 +50,18 @@ Chỉ chạy `database/seed.sql` trên cơ sở dữ liệu mới, trống để
 Để dùng OTP đăng ký hoặc đặt lại mật khẩu, điền thêm `email.smtp.username` và
 `email.smtp.app_password` trong cùng file cấu hình.
 
+## Đăng nhập Google
+
+Với cơ sở dữ liệu cũ, chạy `database/migrations/google-oauth.sql` để bổ sung
+cột liên kết tài khoản. Cơ sở dữ liệu tạo từ `database/schema.sql` mới đã có cột này.
+Điền `google.oauth.client_id` của ứng dụng OAuth loại Desktop vào cấu hình của cả
+client và server. Nếu Google yêu cầu, điền thêm `google.oauth.client_secret`
+trên máy chạy client. Không đưa giá trị thật vào file mẫu hoặc Git.
+
+Đăng nhập Google dùng cùng PIN chat nhóm và tùy chọn ghi nhớ thiết bị với
+đăng nhập thông thường. Nếu máy còn khóa cũ gắn với mật khẩu đăng nhập,
+hãy đăng nhập bằng tài khoản thông thường và tạo PIN trước khi dùng Google.
+
 ## Trợ lý AI cho tin nhắn
 
 Điền ba giá trị sau trong `config.properties` trên máy chạy server:

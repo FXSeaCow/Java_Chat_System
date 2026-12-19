@@ -18,7 +18,8 @@ import java.util.*;
 final class ActiveUserPanel extends JPanel {
     private static final Locale VIETNAMESE = Locale.forLanguageTag("vi-VN");
 
-    ActiveUserPanel(List<Map<String, Object>> statistics, List<Map<String, Object>> trend) {
+    ActiveUserPanel(List<Map<String, Object>> statistics, List<Map<String, Object>> trend,
+                    com.javachat.admin.net.AdminApiClient api) {
         setLayout(new BorderLayout());
         DefaultTableModel model = new DefaultTableModel(new Object[0][0], columns()) {
             @Override public boolean isCellEditable(int row, int column) { return false; }
@@ -34,7 +35,12 @@ final class ActiveUserPanel extends JPanel {
         JPanel toolbar = new JPanel(new BorderLayout(12, 0));
         toolbar.setOpaque(false);
         JTextField nameFilter = AdminTheme.searchField("Lọc theo họ tên");
-        toolbar.add(nameFilter, BorderLayout.WEST);
+        JPanel searchControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        searchControls.setOpaque(false);
+        searchControls.add(nameFilter);
+        JButton customRange = AdminTheme.button("Chọn khoảng ngày", false);
+        searchControls.add(customRange);
+        toolbar.add(searchControls, BorderLayout.NORTH);
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         controls.setOpaque(false);
         JComboBox<String> period = combo("Khoảng thống kê", "7 ngày", "30 ngày", "90 ngày", "365 ngày", "Toàn bộ");
@@ -42,20 +48,24 @@ final class ActiveUserPanel extends JPanel {
         JComboBox<String> metric = combo("Loại hoạt động", "Lần mở app", "Người đã chat", "Nhóm đã tương tác");
         JComboBox<String> comparison = combo("Phép so sánh", "Mọi số lượng", "Bằng", "Nhỏ hơn", "Lớn hơn");
         JSpinner count = new JSpinner(new SpinnerNumberModel(0, 0, 1_000_000, 1));
-        count.setFont(AdminTheme.BODY);
-        count.setPreferredSize(new Dimension(76, 40));
+        AdminTheme.styleSpinner(count);
         count.setEnabled(false);
         controls.add(period); controls.add(sort); controls.add(metric); controls.add(comparison); controls.add(count);
-        toolbar.add(controls, BorderLayout.EAST);
+        toolbar.add(controls, BorderLayout.CENTER);
 
         JLabel note = new JLabel();
         note.setForeground(AdminTheme.MUTED);
         List<Map<String, Object>> visibleRows = new ArrayList<>();
+        List<Map<String, Object>> customRows = new ArrayList<>();
         Runnable rebuild = () -> {
             visibleRows.clear();
             String selectedPeriod = String.valueOf(period.getSelectedItem());
-            statistics.stream().filter(row -> selectedPeriod.equals(AdminData.text(row, "period")))
-                    .forEach(visibleRows::add);
+            if (period.getSelectedIndex() == 5) {
+                visibleRows.addAll(customRows);
+            } else {
+                statistics.stream().filter(row -> selectedPeriod.equals(AdminData.text(row, "period")))
+                        .forEach(visibleRows::add);
+            }
             model.setDataVector(AdminData.table(visibleRows, row -> new Object[] {
                     AdminData.text(row, "display_name"), AdminData.text(row, "username"),
                     AdminData.sortableTime(row, "created_at"), AdminData.number(row, "app_open_count"),
@@ -63,6 +73,7 @@ final class ActiveUserPanel extends JPanel {
                     AdminData.sortableTime(row, "last_activity")
             }), columns());
             configureComparators(sorter);
+            applySort(sorter, sort.getSelectedIndex());
             AdminTheme.columnWidths(table, 190, 145, 145, 105, 115, 145, 155);
             note.setText(visibleRows.size() + " người dùng · Dữ liệu trong "
                     + selectedPeriod.toLowerCase(VIETNAMESE) + " · Mỗi người chat/nhóm chỉ tính một lần.");
@@ -92,6 +103,7 @@ final class ActiveUserPanel extends JPanel {
             @Override public void changedUpdate(DocumentEvent event) { applyFilter.run(); }
         });
         period.addActionListener(event -> { rebuild.run(); applyFilter.run(); });
+        customRange.addActionListener(event -> chooseRange(api, customRange, period, customRows));
         metric.addActionListener(event -> applyFilter.run());
         comparison.addActionListener(event -> applyFilter.run());
         count.addChangeListener(event -> applyFilter.run());
@@ -117,6 +129,61 @@ final class ActiveUserPanel extends JPanel {
                 "Thống kê mở ứng dụng, người chat và nhóm chat theo khoảng thời gian.", surface));
     }
 
+    private void chooseRange(com.javachat.admin.net.AdminApiClient api, JButton button,
+                             JComboBox<String> period, List<Map<String, Object>> customRows) {
+        JTextField from = new JTextField(LocalDate.now().minusDays(6).toString(), 12);
+        JTextField to = new JTextField(LocalDate.now().toString(), 12);
+        AdminTheme.styleField(from);
+        AdminTheme.styleField(to);
+        JPanel fields = new JPanel(new GridLayout(2, 2, 12, 8));
+        fields.setOpaque(false);
+        JLabel fromLabel = new JLabel("Từ ngày (YYYY-MM-DD)");
+        JLabel toLabel = new JLabel("Đến ngày (YYYY-MM-DD)");
+        fromLabel.setLabelFor(from);
+        toLabel.setLabelFor(to);
+        fields.add(fromLabel);
+        fields.add(toLabel);
+        fields.add(from);
+        fields.add(to);
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        while (AdminDialog.panel(this, "Khoảng ngày hoạt động", fields, "Áp dụng", false, 510)) {
+            try {
+                LocalDate first = LocalDate.parse(from.getText().strip());
+                LocalDate last = LocalDate.parse(to.getText().strip());
+                if (last.isBefore(first)) throw new java.time.DateTimeException("Invalid range");
+                String start = first.atStartOfDay(zone).toOffsetDateTime().toString();
+                String end = last.plusDays(1).atStartOfDay(zone).toOffsetDateTime().toString();
+                button.setEnabled(false);
+                new SwingWorker<List<Map<String, Object>>, Void>() {
+                    @Override protected List<Map<String, Object>> doInBackground() throws Exception {
+                        return AdminData.rows(api.activityInRange(start, end), "activeUsers");
+                    }
+
+                    @Override protected void done() {
+                        button.setEnabled(true);
+                        try {
+                            List<Map<String, Object>> rows = get();
+                            customRows.clear();
+                            customRows.addAll(rows);
+                            if (period.getItemCount() > 5) period.removeItemAt(5);
+                            period.addItem(first + " → " + last);
+                            period.setSelectedIndex(5);
+                        } catch (InterruptedException error) {
+                            Thread.currentThread().interrupt();
+                        } catch (java.util.concurrent.ExecutionException error) {
+                            AdminDialog.notice(ActiveUserPanel.this, "Không tải được thống kê",
+                                    error.getCause().getMessage(), AdminDialog.Kind.ERROR);
+                        }
+                    }
+                }.execute();
+                return;
+            } catch (java.time.DateTimeException error) {
+                AdminDialog.notice(this, "Khoảng ngày không hợp lệ",
+                        "Nhập ngày theo YYYY-MM-DD. Ngày kết thúc không được trước ngày bắt đầu.", AdminDialog.Kind.WARNING);
+            }
+        }
+    }
+
     private static JPanel monthlyChart(List<Map<String, Object>> trend) {
         JPanel panel = new JPanel(new BorderLayout(12, 0));
         panel.setOpaque(false);
@@ -129,7 +196,7 @@ final class ActiveUserPanel extends JPanel {
         JPanel header = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         header.setOpaque(false);
         JLabel total = AdminTheme.countBadge("0 người hoạt động", AdminTheme.PRIMARY);
-        header.add(new JLabel("Biểu đồ người hoạt động theo tháng · Năm:"));
+        header.add(new JLabel("Biểu đồ người mở ứng dụng theo tháng · Năm:"));
         header.add(year); header.add(total);
         panel.add(header, BorderLayout.NORTH);
         JPanel holder = new JPanel(new BorderLayout());

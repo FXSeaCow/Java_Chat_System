@@ -144,6 +144,14 @@ public final class LiveApiClient {
     public long login(String login, String password) throws IOException {
         Map<String, Object> result = post("/api/auth/login", Map.of(
                 "login", login, "password", password));
+        return startSession(result, password);
+    }
+
+    public long loginWithGoogle(String idToken) throws IOException {
+        return startSession(post("/api/auth/google", Map.of("idToken", idToken)), null);
+    }
+
+    private long startSession(Map<String, Object> result, String password) {
         token = String.valueOf(result.get("token"));
         onlineFriendIdsAtLogin = Json.array(result.get("onlineFriendIds")).stream()
                 .map(value -> ((Number) value).longValue()).toList();
@@ -163,7 +171,7 @@ public final class LiveApiClient {
                     // A failed registration must not prevent access to direct chats.
                 }
             }
-        } else if (mode == PinMode.LEGACY_LOCKED) {
+        } else if (mode == PinMode.LEGACY_LOCKED && password != null) {
             char[] previous = password.toCharArray();
             try {
                 legacyIdentity = LocalIdentityStore.load(identityFile(), previous);

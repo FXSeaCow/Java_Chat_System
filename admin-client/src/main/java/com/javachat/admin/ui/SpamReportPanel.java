@@ -23,7 +23,7 @@ import java.util.Locale;
 
 final class SpamReportPanel extends JPanel {
     SpamReportPanel(List<Map<String, Object>> reports, BiConsumer<Long, String> onStatusChange,
-                    BiConsumer<Long, String> onUserStatusChange) {
+                    java.util.function.LongConsumer onConfirmAndBlock) {
         setLayout(new BorderLayout());
         DefaultTableModel model = new DefaultTableModel(AdminData.table(reports, row -> new Object[] {
                 "#" + AdminData.number(row, "id"), AdminData.text(row, "reporter_name"),
@@ -80,12 +80,14 @@ final class SpamReportPanel extends JPanel {
         actions.setOpaque(false);
         JButton dismiss = AdminTheme.button("Bỏ qua", false);
         JButton review = AdminTheme.button("Đánh dấu đã xem", true);
-        JButton block = AdminTheme.button("Khóa tài khoản", false);
+        JButton evidence = AdminTheme.button("Xem bằng chứng", false);
+        evidence.setEnabled(false);
+        table.getSelectionModel().addListSelectionListener(event -> evidence.setEnabled(table.getSelectedRow() >= 0));
         dismiss.addActionListener(event -> updateStatus(table, reports, onStatusChange, "DISMISSED"));
         review.addActionListener(event -> updateStatus(table, reports, onStatusChange, "REVIEWED"));
-        block.addActionListener(event -> blockUser(table, reports, onUserStatusChange));
+        evidence.addActionListener(event -> showEvidence(table, reports, onConfirmAndBlock));
         actions.add(order);
-        actions.add(block);
+        actions.add(evidence);
         actions.add(dismiss);
         actions.add(review);
         toolbar.add(actions);
@@ -121,28 +123,48 @@ final class SpamReportPanel extends JPanel {
         });
     }
 
-    private void blockUser(JTable table, List<Map<String, Object>> reports,
-                           BiConsumer<Long, String> onUserStatusChange) {
+    private void showEvidence(JTable table, List<Map<String, Object>> reports,
+                              java.util.function.LongConsumer onConfirmAndBlock) {
         int row = table.getSelectedRow();
-        if (row < 0) {
-            AdminDialog.notice(this, "Chưa chọn báo cáo", "Hãy chọn một báo cáo trước khi khóa tài khoản.", AdminDialog.Kind.INFO);
-            return;
-        }
+        if (row < 0) return;
         Map<String, Object> report = reports.get(table.convertRowIndexToModel(row));
-        long userId = AdminData.number(report, "target_user_id");
-        if (userId == 0) {
-            AdminDialog.notice(this, "Không thể khóa tài khoản", "Tin nhắn này không còn tài khoản người gửi để khóa.", AdminDialog.Kind.INFO);
+        long id = AdminData.number(report, "id");
+        if (!report.containsKey("evidence_message_id")) {
+            AdminDialog.notice(this, "Chưa có bằng chứng", "Hãy khởi động lại server bằng bản mới.", AdminDialog.Kind.WARNING);
             return;
         }
-        if ("BLOCKED".equals(AdminData.text(report, "target_status"))) {
-            AdminDialog.notice(this, "Tài khoản đã bị khóa", "Bạn không cần khóa lại tài khoản này.", AdminDialog.Kind.INFO);
-            return;
+        boolean canBlock = "PENDING".equals(AdminData.text(report, "status"))
+                && "ACTIVE".equals(AdminData.text(report, "target_status"));
+        javax.swing.JTextArea evidence = new javax.swing.JTextArea(
+                "Tài khoản bị báo cáo: @" + AdminData.text(report, "target_username")
+                        + "\nLý do: " + AdminData.text(report, "reason")
+                        + "\n\nGhi chú người báo cáo:\n" + evidenceText(report, "details")
+                        + "\n\nTin nhắn #" + AdminData.number(report, "evidence_message_id")
+                        + " · " + AdminData.time(report, "evidence_sent_at")
+                        + "\n" + evidenceText(report, "evidence_content")
+                        + "\n\nTệp đính kèm:\n" + evidenceText(report, "evidence_attachments"),
+                14, 52);
+        evidence.setEditable(false);
+        evidence.setLineWrap(true);
+        evidence.setWrapStyleWord(true);
+        evidence.setMargin(new java.awt.Insets(12, 14, 12, 14));
+        evidence.setCaretPosition(0);
+        JPanel content = new JPanel(new BorderLayout(0, 10));
+        content.setOpaque(false);
+        content.add(AdminTheme.scroll(evidence), BorderLayout.CENTER);
+        String title = "Bằng chứng báo cáo #" + id;
+        if (canBlock) {
+            content.add(new JLabel("Xác nhận sẽ đánh dấu báo cáo đã xem và đăng xuất tài khoản bị khóa."),
+                    BorderLayout.SOUTH);
+            if (AdminDialog.panel(this, title, content, "Xác nhận và khóa tài khoản", true, 644))
+                onConfirmAndBlock.accept(id);
+        } else {
+            AdminDialog.panel(this, title, content, null, false, 644);
         }
-        boolean confirmed = AdminDialog.confirm(this, "Xác nhận khóa tài khoản",
-                "Khóa tài khoản @" + AdminData.text(report, "target_username")
-                        + " và đăng xuất mọi phiên đang hoạt động?",
-                "Khóa tài khoản");
-        if (confirmed) onUserStatusChange.accept(userId, "BLOCKED");
+    }
+
+    private static String evidenceText(Map<String, Object> report, String key) {
+        return report.get(key) instanceof String text && !text.isBlank() ? text : "Không có.";
     }
 
     private static String statusLabel(String status) {

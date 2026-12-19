@@ -35,6 +35,11 @@ public final class AccountRepository {
 
     public long registerWithUsername(String displayName, String username, String email, String password)
             throws SQLException {
+        return registerWithUsername(displayName, username, email, password, null, null, null);
+    }
+
+    long registerWithUsername(String displayName, String username, String email, String password,
+                              String address, java.time.LocalDate birthDate, String gender) throws SQLException {
         String name = displayName.strip();
         String normalizedUsername = username.strip();
         String normalizedEmail = email.strip().toLowerCase(Locale.ROOT);
@@ -57,13 +62,16 @@ public final class AccountRepository {
 
         try (Connection connection = config.openConnection();
              PreparedStatement statement = connection.prepareStatement("""
-                     INSERT INTO public.users (username, email, password_hash, display_name)
-                     VALUES (?, ?, ?, ?) RETURNING id
+                     INSERT INTO public.users (username, email, password_hash, display_name, address, date_of_birth, gender)
+                     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
                      """)) {
             statement.setString(1, normalizedUsername);
             statement.setString(2, normalizedEmail);
             statement.setString(3, hashPassword(connection, password));
             statement.setString(4, name);
+            statement.setString(5, address);
+            statement.setObject(6, birthDate);
+            statement.setString(7, gender);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) throw new SQLException("Registration returned no user ID");
                 return result.getLong(1);
@@ -72,6 +80,77 @@ public final class AccountRepository {
     }
 
     public record LoginResult(String token, long userId) { }
+
+    public LoginResult loginWithGoogle(String subject, String email, String displayName, String avatarUrl,
+                                       String ipAddress, String deviceInfo) throws SQLException {
+        if (subject == null || subject.isBlank() || email == null || email.isBlank())
+            throw new AuthenticationException();
+        String normalizedEmail = email.strip().toLowerCase(Locale.ROOT);
+        try (Connection connection = config.openConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                long userId;
+                try (PreparedStatement existing = connection.prepareStatement("""
+                        SELECT id, google_subject FROM public.users
+                        WHERE google_subject = ? OR lower(email) = ?
+                        ORDER BY (google_subject = ?) DESC LIMIT 1 FOR UPDATE
+                        """)) {
+                    existing.setString(1, subject);
+                    existing.setString(2, normalizedEmail);
+                    existing.setString(3, subject);
+                    try (ResultSet result = existing.executeQuery()) {
+                        if (result.next()) {
+                            String linked = result.getString("google_subject");
+                            if (linked != null && !linked.equals(subject)) throw new AuthenticationException();
+                            userId = result.getLong("id");
+                            try (PreparedStatement link = connection.prepareStatement("""
+                                    UPDATE public.users SET google_subject = ?, avatar_url = COALESCE(avatar_url, ?),
+                                        updated_at = CURRENT_TIMESTAMP(3)
+                                    WHERE id = ? AND role = 'USER' AND status = 'ACTIVE'
+                                    """)) {
+                                link.setString(1, subject); link.setString(2, avatarUrl); link.setLong(3, userId);
+                                if (link.executeUpdate() != 1) throw new AuthenticationException();
+                            }
+                        } else {
+                            byte[] random = new byte[18]; new SecureRandom().nextBytes(random);
+                            String username = "google_" + HexFormat.of().formatHex(random);
+                            try (PreparedStatement create = connection.prepareStatement("""
+                                    INSERT INTO public.users
+                                        (username, email, password_hash, display_name, avatar_url, google_subject)
+                                    VALUES (?, ?, ?, ?, ?, ?) RETURNING id
+                                    """)) {
+                                create.setString(1, username); create.setString(2, normalizedEmail);
+                                create.setString(3, hashPassword(connection, HexFormat.of().formatHex(random)));
+                                create.setString(4, displayName.strip().substring(0, Math.min(100, displayName.strip().length())));
+                                create.setString(5, avatarUrl); create.setString(6, subject);
+                                try (ResultSet created = create.executeQuery()) { created.next(); userId = created.getLong(1); }
+                            }
+                        }
+                    }
+                }
+                LoginResult login = createSession(connection, userId, ipAddress, deviceInfo);
+                connection.commit();
+                return login;
+            } catch (SQLException | RuntimeException error) { connection.rollback(); throw error; }
+        }
+    }
+
+    private LoginResult createSession(Connection connection, long userId, String ipAddress, String deviceInfo)
+            throws SQLException {
+        byte[] tokenBytes = new byte[32]; new SecureRandom().nextBytes(tokenBytes);
+        String token = HexFormat.of().formatHex(tokenBytes);
+        try (PreparedStatement session = connection.prepareStatement("""
+                INSERT INTO public.auth_sessions (user_id, token_hash, expires_at, ip_address, device_info)
+                VALUES (?, ?, ?, ?, ?)
+                """)) {
+            session.setLong(1, userId); session.setString(2, sha256(token));
+            session.setTimestamp(3, Timestamp.from(Instant.now().plus(7, ChronoUnit.DAYS)));
+            session.setString(4, ipAddress);
+            session.setString(5, deviceInfo == null ? null : deviceInfo.substring(0, Math.min(500, deviceInfo.length())));
+            session.executeUpdate();
+        }
+        return new LoginResult(token, userId);
+    }
 
     public static final class AuthenticationException extends RuntimeException {
         public AuthenticationException() {

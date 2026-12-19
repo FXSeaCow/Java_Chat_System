@@ -14,6 +14,7 @@ import com.javachat.user.net.LiveApiClient;
 import com.javachat.user.net.SocketApiClient;
 import com.javachat.user.ui.chat.MainFrame;
 import com.javachat.user.ui.auth.LoginFrame;
+import com.javachat.user.auth.GoogleOAuthFlow;
 import com.javachat.user.ui.EChatDialog;
 
 import javax.swing.JOptionPane;
@@ -66,6 +67,17 @@ public final class UserClientApp {
         }, (loginName, password) -> {
             LiveApiClient api = new LiveApiClient();
             api.login(loginName, password);
+            authenticatedApi.set(api);
+            CompletableFuture.runAsync(() -> {
+                try {
+                    api.post("/api/auth/app-open", launchData());
+                } catch (java.io.IOException error) {
+                    System.err.println("Không ghi được lần mở ứng dụng.");
+                }
+            });
+        }, () -> {
+            LiveApiClient api = new LiveApiClient();
+            api.loginWithGoogle(GoogleOAuthFlow.authorize());
             authenticatedApi.set(api);
             CompletableFuture.runAsync(() -> {
                 try {

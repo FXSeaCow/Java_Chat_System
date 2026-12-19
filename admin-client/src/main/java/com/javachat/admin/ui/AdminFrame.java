@@ -184,13 +184,14 @@ public final class AdminFrame extends JFrame {
         cards.add(new LoginHistoryPanel(AdminData.rows(snapshot, "loginHistory")), "history");
         cards.add(new GroupListPanel(AdminData.rows(snapshot, "groups")), "groups");
         cards.add(new SpamReportPanel(AdminData.rows(snapshot, "reports"), this::updateReport,
-                this::updateUserStatus), "reports");
-        cards.add(new UserManagementPanel(AdminData.rows(snapshot, "users"), this::updateUserStatus,
+                this::confirmReportAndBlock), "reports");
+        cards.add(new UserManagementPanel(AdminData.rows(snapshot, "users"),
+                api, this::updateUserStatus,
                 this::createUser, this::editUser, this::deleteUser), "users");
         cards.add(new FriendStatisticsPanel(AdminData.rows(snapshot, "friendStats")), "friend-stats");
         cards.add(new NewUserPanel(AdminData.rows(snapshot, "newUsers")), "new-users");
         cards.add(new ActiveUserPanel(AdminData.rows(snapshot, "activeUsers"),
-                AdminData.rows(snapshot, "activeUserTrend")), "active-users");
+                AdminData.rows(snapshot, "activeUserTrend"), api), "active-users");
         cards.add(new RegistrationChartPanel(AdminData.rows(snapshot, "registrationTrend")), "chart");
         cards.revalidate();
         cards.repaint();
@@ -229,6 +230,10 @@ public final class AdminFrame extends JFrame {
         }.execute();
     }
 
+    private void confirmReportAndBlock(long reportId) {
+        runUserChange(() -> api.confirmReportAndBlock(reportId));
+    }
+
     private void updateUserStatus(long userId, String status) {
         new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws Exception {
@@ -245,12 +250,12 @@ public final class AdminFrame extends JFrame {
 
     private void createUser(AdminUserDialog.Input input) {
         runUserChange(() -> api.createUser(input.displayName(), input.username(),
-                input.email(), input.password()));
+                input.email(), input.password(), input.address(), input.birthDate(), input.gender()));
     }
 
     private void editUser(long userId, AdminUserDialog.Input input) {
         runUserChange(() -> api.updateUser(userId, input.displayName(), input.username(),
-                input.email(), input.password()));
+                input.email(), input.password(), input.address(), input.birthDate(), input.gender()));
     }
 
     private void deleteUser(long userId) {

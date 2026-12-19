@@ -10,7 +10,15 @@ database.password=
 email.smtp.username=
 email.smtp.app_password=
 
+# Google Cloud Console > APIs & Services > Credentials > OAuth client ID
+# Create a "Desktop app" client. The same client ID is used by client and server.
+google.oauth.client_id=
+
 # Full OpenAI-compatible Chat Completions endpoint; for OpenAI:
+# Desktop OAuth clients may require this during the authorization-code exchange.
+# Keep the real value only in ignored config.properties.
+google.oauth.client_secret=
+
 # https://api.openai.com/v1/chat/completions
 ai.api_url=https://api.openai.com/v1/chat/completions
 ai.api_key=YOUR_API_KEY

@@ -23,7 +23,7 @@ public final class GroupPinSmokeTest {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             if (body.contains("012345")) leaked.set(true);
             String response = switch (exchange.getRequestURI().getPath()) {
-                case "/api/auth/login" -> "{\"token\":\"test\",\"userId\":7,\"onlineFriendIds\":[]}";
+                case "/api/auth/login", "/api/auth/google" -> "{\"token\":\"test\",\"userId\":7,\"onlineFriendIds\":[]}";
                 case "/api/encryption/identity" -> {
                     registrations.incrementAndGet();
                     yield "{}";
@@ -48,6 +48,8 @@ public final class GroupPinSmokeTest {
             api.login("demo", "password");
             var file = api.identityFile();
             char[] pin = "012345".toCharArray();
+            api.logout();
+            api.loginWithGoogle("test-id-token");
             assert !Files.exists(file) && api.pinMode() == PinMode.CREATE;
             api.snapshot();
             assert full.get() == 0 && registrations.get() == 0;
@@ -82,7 +84,7 @@ public final class GroupPinSmokeTest {
                 assert api.isTrusted();
                 api.logout();
                 api = new LiveApiClient(config, root, null);
-                api.login("demo", "another reset");
+                api.loginWithGoogle("test-id-token");
                 assert api.isTrusted() && api.isEncryptionUnlocked();
                 api.forgetDevice();
                 api.logout();
@@ -105,6 +107,9 @@ public final class GroupPinSmokeTest {
                 assert !api.isEncryptionUnlocked();
                 if (changed) {
                     assert api.pinMode() == PinMode.LEGACY_LOCKED;
+                    api.logout();
+                    api.loginWithGoogle("test-id-token");
+                    assert api.pinMode() == PinMode.LEGACY_LOCKED && !api.isEncryptionUnlocked();
                     try {
                         api.unlockGroupPin(PinMode.CREATE, pin, true);
                         throw new AssertionError("Overwrote old identity");

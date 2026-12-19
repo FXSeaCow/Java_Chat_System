@@ -74,8 +74,7 @@ final class FriendStatisticsPanel extends JPanel {
         AdminTheme.styleComboBox(comparison);
         comparison.getAccessibleContext().setAccessibleName("So sánh số bạn trực tiếp");
         JSpinner count = new JSpinner(new SpinnerNumberModel(0, 0, 1_000_000, 1));
-        count.setFont(AdminTheme.BODY);
-        count.setPreferredSize(new Dimension(82, 40));
+        AdminTheme.styleSpinner(count);
         count.setEnabled(false);
         count.getAccessibleContext().setAccessibleName("Số bạn trực tiếp để lọc");
         controls.add(sort);

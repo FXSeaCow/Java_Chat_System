@@ -31,15 +31,23 @@ public final class AdminDialogSmokeTest {
                 assert create.isUndecorated() && create.isModal();
                 assert create.getRootPane().getActionForKeyStroke(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0)) != null;
                 var fields = find(create, JTextField.class);
-                assert fields.size() == 5;
+                assert fields.size() == 6;
                 JButton save = create.getRootPane().getDefaultButton();
                 save.doClick();
                 assert create.isDisplayable();
-                String[] values = {"Khả Lộc", "khaloc", "test@example.org", "test-only", "different"};
+                String[] values = {"Khả Lộc", "khaloc", "test@example.org", "HCM", "test-only", "different"};
                 for (int i = 0; i < fields.size(); i++) fields.get(i).setText(values[i]);
                 save.doClick();
                 assert create.isDisplayable();
                 fields.getLast().setText("test-only");
+                var combos = find(create, JComboBox.class);
+                assert combos.size() == 4;
+                combos.get(1).setSelectedIndex(2);
+                save.doClick();
+                assert create.isDisplayable();
+                combos.get(2).setSelectedItem("2000");
+                combos.get(0).setSelectedIndex(29);
+                combos.get(3).setSelectedIndex(1);
                 save.doClick();
                 assert !create.isDisplayable();
 

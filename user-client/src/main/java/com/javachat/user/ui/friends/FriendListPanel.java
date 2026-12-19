@@ -128,7 +128,10 @@ public final class FriendListPanel extends JPanel {
         search.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(ChatTheme.BORDER, 1, true),
                 BorderFactory.createEmptyBorder(8, 12, 8, 12)));
-        search.putClientProperty("JTextField.placeholderText", "Tìm theo tên hoặc username");
+        search.addFocusListener(new java.awt.event.FocusAdapter() {
+            @Override public void focusGained(java.awt.event.FocusEvent event) { search.repaint(); }
+            @Override public void focusLost(java.awt.event.FocusEvent event) { search.repaint(); }
+        });
         search.setToolTipText("Tìm theo tên hoặc username");
         header.add(search);
         add(header, BorderLayout.NORTH);

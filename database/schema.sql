@@ -13,6 +13,7 @@ CREATE TABLE public.users (
     username        VARCHAR(50) NOT NULL,
     email           VARCHAR(255) NOT NULL,
     password_hash   VARCHAR(255) NOT NULL,
+    google_subject  VARCHAR(255),
     reset_password_hash VARCHAR(255),
     reset_password_expires_at TIMESTAMPTZ,
     display_name    VARCHAR(100) NOT NULL,
@@ -36,6 +37,8 @@ CREATE TABLE public.users (
 -- Enforce one account per email even under concurrent requests and regardless
 -- of letter case. AccountRepository also normalizes new addresses to lowercase.
 CREATE UNIQUE INDEX uk_users_email_normalized ON public.users (lower(email));
+CREATE UNIQUE INDEX uk_users_google_subject ON public.users (google_subject)
+    WHERE google_subject IS NOT NULL;
 
 CREATE TABLE public.app_launches (
     launch_id UUID PRIMARY KEY,

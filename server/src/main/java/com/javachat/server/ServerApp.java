@@ -55,6 +55,7 @@ public class ServerApp implements DisposableBean {
     private final RegistrationOtp registrationOtp;
     private final RegistrationOtp resetOtp;
     private final AiService ai;
+    private final GoogleTokenVerifier googleTokens;
     private ReadEventBridge readEvents;
     private ScheduledExecutorService presenceSweep;
 
@@ -83,6 +84,7 @@ public class ServerApp implements DisposableBean {
         registrationOtp = new RegistrationOtp(mail);
         resetOtp = new RegistrationOtp(mail);
         ai = new AiService(databaseConfig, settings);
+        googleTokens = new GoogleTokenVerifier(settings.getProperty("google.oauth.client_id", ""));
         tcpPort = Integer.parseInt(System.getenv().getOrDefault(
                 "JAVA_CHAT_TCP_PORT", settings.getProperty("server.tcp.port", "9090")).trim());
     }
@@ -270,6 +272,17 @@ public class ServerApp implements DisposableBean {
                                 .onlineFriendIds(PRESENCE.onlineUserIds())));
                 return;
             }
+            if ("/api/auth/google".equals(path)) {
+                GoogleTokenVerifier.Identity identity = googleTokens.verify(string(body, "idToken"));
+                AccountRepository.LoginResult login = accounts.loginWithGoogle(identity.subject(),
+                        identity.email(), identity.displayName(), identity.avatarUrl(),
+                        request.getRemoteAddr(), request.getHeader("User-Agent"));
+                PRESENCE.online(login.userId(), login.token());
+                respond(response, 200, Map.of("token", login.token(), "userId", login.userId(),
+                        "onlineFriendIds", new ChatRepository(databaseConfig, login.userId())
+                                .onlineFriendIds(PRESENCE.onlineUserIds())));
+                return;
+            }
             if ("/api/admin/auth/login".equals(path)) {
                 AccountRepository.LoginResult login = accounts.loginAdmin(
                         string(body, "login"), string(body, "password"),
@@ -283,6 +296,13 @@ public class ServerApp implements DisposableBean {
                 if (adminId < 0) return;
                 if ("/api/admin/auth/logout".equals(path)) {
                     accounts.logout(bearerToken(request), adminId);
+                    respond(response, 200, Map.of("ok", true));
+                    return;
+                }
+                if ("/api/admin/reports/confirm-and-block".equals(path)) {
+                    long userId = new AdminRepository(databaseConfig)
+                            .confirmReportAndBlock(number(body, "reportId"), adminId);
+                    PRESENCE.offlineUser(userId);
                     respond(response, 200, Map.of("ok", true));
                     return;
                 }
@@ -300,10 +320,29 @@ public class ServerApp implements DisposableBean {
                     respond(response, 200, Map.of("ok", true));
                     return;
                 }
+                if ("/api/admin/users/login-history".equals(path)) {
+                    respond(response, 200, Map.of("loginHistory",
+                            new AdminRepository(databaseConfig).userLoginHistory(number(body, "userId"))));
+                    return;
+                }
+                if ("/api/admin/activity/range".equals(path)) {
+                    java.time.OffsetDateTime start;
+                    java.time.OffsetDateTime end;
+                    try {
+                        start = java.time.OffsetDateTime.parse(string(body, "start"));
+                        end = java.time.OffsetDateTime.parse(string(body, "end"));
+                    } catch (java.time.format.DateTimeParseException error) {
+                        throw new IllegalArgumentException("Khoảng thời gian không hợp lệ.");
+                    }
+                    respond(response, 200, Map.of("activeUsers",
+                            new AdminRepository(databaseConfig).activityInRange(start, end)));
+                    return;
+                }
                 if ("/api/admin/users/create".equals(path)) {
                     long createdId = new AdminRepository(databaseConfig).createUser(
                             string(body, "displayName"), string(body, "username"),
-                            string(body, "email"), string(body, "password"));
+                            string(body, "email"), string(body, "password"), optionalText(body, "address"),
+                            optionalText(body, "birthDate"), optionalText(body, "gender"));
                     respond(response, 201, Map.of("userId", createdId));
                     return;
                 }
@@ -311,7 +350,8 @@ public class ServerApp implements DisposableBean {
                     long userId = number(body, "userId");
                     String password = optionalText(body, "password");
                     new AdminRepository(databaseConfig).updateUser(userId, string(body, "displayName"),
-                            string(body, "username"), string(body, "email"), password);
+                            string(body, "username"), string(body, "email"), password,
+                            optionalText(body, "address"), optionalText(body, "birthDate"), optionalText(body, "gender"));
                     if (password != null) PRESENCE.offlineUser(userId);
                     respond(response, 200, Map.of("ok", true));
                     return;
@@ -513,6 +553,10 @@ public class ServerApp implements DisposableBean {
             }
         } catch (AiService.AiUnavailable error) {
             respond(response, 503, Map.of("error", error.getMessage()));
+        } catch (GoogleTokenVerifier.Unavailable error) {
+            respond(response, 503, Map.of("error", error.getMessage()));
+        } catch (GoogleTokenVerifier.Rejected error) {
+            respond(response, 401, Map.of("error", error.getMessage()));
         } catch (RegistrationOtp.Rejected error) {
             respond(response, error.status, Map.of("error", error.getMessage()));
         } catch (AccountRepository.AuthenticationException error) {

@@ -37,6 +37,15 @@ public final class AdminTheme {
         UIManager.put("Label.foreground", TEXT);
         UIManager.put("Panel.background", SURFACE);
         UIManager.put("Button.font", MEDIUM);
+        UIManager.put("Button.foreground", TEXT);
+        UIManager.put("Button.background", SURFACE);
+        UIManager.put("TextArea.font", BODY);
+        UIManager.put("TextArea.foreground", TEXT);
+        UIManager.put("TextArea.background", Color.WHITE);
+        UIManager.put("TabbedPane.font", MEDIUM);
+        UIManager.put("TabbedPane.foreground", TEXT);
+        UIManager.put("TabbedPane.background", SURFACE);
+        UIManager.put("TabbedPane.selected", PRIMARY_SOFT);
         UIManager.put("TextField.selectionBackground", PRIMARY_SOFT);
         UIManager.put("PasswordField.selectionBackground", PRIMARY_SOFT);
     }
@@ -75,23 +84,53 @@ public final class AdminTheme {
                 Graphics2D g = (Graphics2D) graphics.create();
                 g.setColor(MUTED);
                 g.setFont(getFont());
-                g.drawString(accessibleName, 12, (getHeight() + g.getFontMetrics().getAscent()) / 2 - 2);
+                Insets insets = getInsets();
+                g.clipRect(insets.left, 0, Math.max(0, getWidth() - insets.left - insets.right), getHeight());
+                FontMetrics metrics = g.getFontMetrics();
+                g.drawString(accessibleName, insets.left,
+                        (getHeight() - metrics.getHeight()) / 2 + metrics.getAscent());
                 g.dispose();
             }
         };
+        styleField(field);
+        field.addFocusListener(new java.awt.event.FocusAdapter() {
+            @Override public void focusGained(java.awt.event.FocusEvent event) { field.repaint(); }
+            @Override public void focusLost(java.awt.event.FocusEvent event) { field.repaint(); }
+        });
+        field.setPreferredSize(new Dimension(260, 40));
+        field.getAccessibleContext().setAccessibleName(accessibleName);
+        return field;
+    }
+
+    static void styleField(JTextField field) {
         field.setFont(BODY);
         field.setForeground(TEXT);
         field.setBackground(Color.WHITE);
         field.setCaretColor(PRIMARY_DARK);
         field.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER), new EmptyBorder(9, 12, 9, 12)));
-        field.setPreferredSize(new Dimension(260, 40));
-        field.getAccessibleContext().setAccessibleName(accessibleName);
-        return field;
+    }
+
+    static void styleSpinner(JSpinner spinner) {
+        spinner.setBorder(BorderFactory.createLineBorder(BORDER));
+        spinner.setBackground(Color.WHITE);
+        spinner.setPreferredSize(new Dimension(80, 40));
+        if (spinner.getEditor() instanceof JSpinner.DefaultEditor editor) {
+            styleField(editor.getTextField());
+            editor.getTextField().setBorder(new EmptyBorder(0, 8, 0, 4));
+        }
     }
 
     public static void styleComboBox(JComboBox<?> combo) {
         combo.setUI(new BasicComboBoxUI() {
+            @Override public void paintCurrentValue(Graphics graphics, Rectangle bounds, boolean focused) {
+                super.paintCurrentValue(graphics, bounds, false);
+                if (focused) {
+                    graphics.setColor(PRIMARY_DARK);
+                    graphics.drawRect(bounds.x, bounds.y, bounds.width - 1, bounds.height - 1);
+                }
+            }
+
             @Override protected JButton createArrowButton() {
                 JButton arrow = new BasicArrowButton(SwingConstants.SOUTH, Color.WHITE,
                         Color.WHITE, PRIMARY_DARK, Color.WHITE);
@@ -210,26 +249,35 @@ public final class AdminTheme {
         }
     }
 
-    public static JScrollPane scroll(JTable table) {
-        JScrollPane scroll = new JScrollPane(table);
+    static JScrollPane scroll(JComponent content) {
+        JScrollPane scroll = new JScrollPane(content);
         styleScrollBar(scroll.getVerticalScrollBar());
         styleScrollBar(scroll.getHorizontalScrollBar());
-        scroll.setColumnHeaderView(table.getTableHeader());
         scroll.setBorder(BorderFactory.createLineBorder(BORDER));
         scroll.getViewport().setBackground(SURFACE);
+        return scroll;
+    }
+
+    public static JScrollPane scroll(JTable table) {
+        JScrollPane scroll = scroll((JComponent) table);
+        scroll.setColumnHeaderView(table.getTableHeader());
         scroll.getViewport().addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) {
                 int[] widths = (int[]) table.getClientProperty("admin.columnWidths");
                 if (widths == null) return;
                 int total = 0;
-                for (int width : widths) total += width;
+                int count = table.getColumnModel().getColumnCount();
+                for (int index = 0; index < count; index++)
+                    total += widths[table.getColumnModel().getColumn(index).getModelIndex()];
                 int extra = Math.max(0, scroll.getViewport().getWidth() - total);
                 int assigned = 0;
-                for (int index = 0; index < widths.length; index++) {
-                    int addition = index == widths.length - 1 ? extra - assigned : extra * widths[index] / total;
+                for (int index = 0; index < count; index++) {
+                    TableColumn column = table.getColumnModel().getColumn(index);
+                    int width = widths[column.getModelIndex()];
+                    int addition = index == count - 1 ? extra - assigned : extra * width / total;
                     assigned += addition;
-                    table.getColumnModel().getColumn(index).setPreferredWidth(widths[index] + addition);
-                    table.getColumnModel().getColumn(index).setWidth(widths[index] + addition);
+                    column.setPreferredWidth(width + addition);
+                    column.setWidth(width + addition);
                 }
                 table.setSize(total + extra, table.getHeight());
                 table.revalidate();

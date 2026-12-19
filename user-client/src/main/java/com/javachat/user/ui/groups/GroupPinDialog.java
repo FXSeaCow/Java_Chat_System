@@ -44,7 +44,7 @@ public final class GroupPinDialog {
         body.add(Box.createVerticalStrut(8));
         body.add(hint("<html>" + switch (mode) {
             case CREATE -> "Chọn 6 chữ số để bảo vệ tin nhắn nhóm trên máy này.<br>Hãy ghi nhớ mã này vì bạn chưa thể đặt lại PIN.";
-            case LEGACY_LOCKED -> "Máy này chưa chuyển được lịch sử nhóm cũ sang PIN.<br>Dữ liệu vẫn được giữ nguyên. Nếu còn phiên đăng nhập<br>mở được nhóm, hãy tạo PIN tại đó trước khi đăng xuất.";
+            case LEGACY_LOCKED -> "Dữ liệu nhóm cũ vẫn được giữ trên máy này.<br>Nếu trước đây bạn dùng mật khẩu để đăng nhập, hãy<br>đăng nhập theo cách đó một lần để tạo PIN cho nhóm.";
             case UNLOCK -> "Nhập mã PIN 6 chữ số bạn đã tạo cho chat nhóm.<br>Đổi mật khẩu đăng nhập không làm thay đổi PIN.";
             case UNAVAILABLE -> "Không đọc được khóa nhóm trên máy này.<br>Bạn vẫn có thể nhắn tin riêng.";
         } + "</html>"));

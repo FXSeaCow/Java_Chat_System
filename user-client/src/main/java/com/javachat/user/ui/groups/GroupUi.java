@@ -245,7 +245,7 @@ final class GroupUi {
             }
             g2.dispose();
             super.paintComponent(g);
-            if (getText().isEmpty() && placeholder != null) {
+            if (getText().isEmpty() && !hasFocus() && placeholder != null) {
                 Graphics2D p = aa(g);
                 p.setColor(new Color(MUTED.getRed(), MUTED.getGreen(), MUTED.getBlue(), 170));
                 p.setFont(getFont());
