@@ -15,6 +15,8 @@ import com.javachat.user.net.SocketApiClient;
 import com.javachat.user.ui.chat.MainFrame;
 import com.javachat.user.ui.auth.LoginFrame;
 import com.javachat.user.ui.EChatDialog;
+import com.javachat.user.ui.EncryptionUnlockDialog;
+import com.javachat.user.auth.GoogleOAuthFlow;
 
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
@@ -54,6 +56,7 @@ public final class UserClientApp {
 
     private static void showLogin() {
         AtomicReference<LiveApiClient> authenticatedApi = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean googleLogin = new java.util.concurrent.atomic.AtomicBoolean();
         LoginFrame login = new LoginFrame(() -> {
             MainFrame frame = new MainFrame();
             LiveApiClient api = authenticatedApi.get();
@@ -64,16 +67,12 @@ public final class UserClientApp {
             if (api.isEncryptionUnlocked()) {
                 loadLive(frame, api);
             } else {
-                var password = new javax.swing.JPasswordField(24);
-                int choice = JOptionPane.showConfirmDialog(frame, new Object[]{
-                        "Nhập mật khẩu đã dùng để bảo vệ khóa chat nhóm trên máy này.", password
-                }, "Mở khóa chat nhóm", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-                if (choice != JOptionPane.OK_OPTION) {
+                boolean createProtection = googleLogin.get() && !api.hasStoredEncryptionIdentity();
+                char[] previousPassword = EncryptionUnlockDialog.prompt(frame, createProtection);
+                if (previousPassword == null) {
                     loadLive(frame, api);
                     return;
                 }
-                char[] previousPassword = password.getPassword();
-                password.setText("");
                 CompletableFuture.runAsync(() -> {
                     try {
                         api.unlockEncryptionIdentity(previousPassword);
@@ -89,6 +88,7 @@ public final class UserClientApp {
                 }));
             }
         }, (loginName, password) -> {
+            googleLogin.set(false);
             LiveApiClient api = new LiveApiClient();
             api.login(loginName, password);
             char[] keyPassword = password.toCharArray();
@@ -106,6 +106,15 @@ public final class UserClientApp {
                 } catch (java.io.IOException error) {
                     System.err.println("Không ghi được lần mở ứng dụng.");
                 }
+            });
+        }, () -> {
+            googleLogin.set(true);
+            LiveApiClient api = new LiveApiClient();
+            api.loginWithGoogle(GoogleOAuthFlow.authorize());
+            authenticatedApi.set(api);
+            CompletableFuture.runAsync(() -> {
+                try { api.post("/api/auth/app-open", launchData()); }
+                catch (java.io.IOException error) { System.err.println("Không ghi được lần mở ứng dụng."); }
             });
         }, email -> {
             new LiveApiClient().post("/api/auth/register/send-otp", Map.of("email", email));

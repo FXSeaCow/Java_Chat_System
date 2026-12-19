@@ -55,6 +55,7 @@ public class ServerApp implements DisposableBean {
     private final RegistrationOtp registrationOtp;
     private final RegistrationOtp resetOtp;
     private final AiService ai;
+    private final GoogleTokenVerifier googleTokens;
     private ReadEventBridge readEvents;
     private ScheduledExecutorService presenceSweep;
 
@@ -83,6 +84,7 @@ public class ServerApp implements DisposableBean {
         registrationOtp = new RegistrationOtp(mail);
         resetOtp = new RegistrationOtp(mail);
         ai = new AiService(databaseConfig, settings);
+        googleTokens = new GoogleTokenVerifier(settings.getProperty("google.oauth.client_id", ""));
         tcpPort = Integer.parseInt(System.getenv().getOrDefault(
                 "JAVA_CHAT_TCP_PORT", settings.getProperty("server.tcp.port", "9090")).trim());
     }
@@ -264,6 +266,17 @@ public class ServerApp implements DisposableBean {
                         string(body, "login"), string(body, "password"),
                         request.getRemoteAddr(),
                         request.getHeader("User-Agent"));
+                PRESENCE.online(login.userId(), login.token());
+                respond(response, 200, Map.of("token", login.token(), "userId", login.userId(),
+                        "onlineFriendIds", new ChatRepository(databaseConfig, login.userId())
+                                .onlineFriendIds(PRESENCE.onlineUserIds())));
+                return;
+            }
+            if ("/api/auth/google".equals(path)) {
+                GoogleTokenVerifier.Identity identity = googleTokens.verify(string(body, "idToken"));
+                AccountRepository.LoginResult login = accounts.loginWithGoogle(identity.subject(),
+                        identity.email(), identity.displayName(), identity.avatarUrl(),
+                        request.getRemoteAddr(), request.getHeader("User-Agent"));
                 PRESENCE.online(login.userId(), login.token());
                 respond(response, 200, Map.of("token", login.token(), "userId", login.userId(),
                         "onlineFriendIds", new ChatRepository(databaseConfig, login.userId())
@@ -540,6 +553,10 @@ public class ServerApp implements DisposableBean {
             }
         } catch (AiService.AiUnavailable error) {
             respond(response, 503, Map.of("error", error.getMessage()));
+        } catch (GoogleTokenVerifier.Unavailable error) {
+            respond(response, 503, Map.of("error", error.getMessage()));
+        } catch (GoogleTokenVerifier.Rejected error) {
+            respond(response, 401, Map.of("error", error.getMessage()));
         } catch (RegistrationOtp.Rejected error) {
             respond(response, error.status, Map.of("error", error.getMessage()));
         } catch (AccountRepository.AuthenticationException error) {

@@ -126,12 +126,18 @@ public final class LiveApiClient {
         return authenticatedUserId;
     }
 
+    public long loginWithGoogle(String idToken) throws IOException {
+        Map<String, Object> result = post("/api/auth/google", Map.of("idToken", idToken));
+        token = String.valueOf(result.get("token"));
+        onlineFriendIdsAtLogin = Json.array(result.get("onlineFriendIds")).stream()
+                .map(value -> ((Number) value).longValue()).toList();
+        authenticatedUserId = ((Number) result.get("userId")).longValue();
+        return authenticatedUserId;
+    }
+
     public synchronized KeyPair unlockEncryptionIdentity(char[] password) throws IOException {
         if (token == null || authenticatedUserId <= 0) throw new IllegalStateException("Login is required");
-        String server = Base64.getUrlEncoder().withoutPadding().encodeToString(
-                base.resolve("/").toString().getBytes(StandardCharsets.UTF_8));
-        Path file = Path.of(System.getProperty("user.home"), ".java-chat", "identities",
-                server, authenticatedUserId + ".key");
+        Path file = encryptionIdentityPath();
         try {
             KeyPair identity;
             if (Files.notExists(file)) {
@@ -271,6 +277,17 @@ public final class LiveApiClient {
 
     public boolean isEncryptionUnlocked() {
         return encryptionIdentity != null;
+    }
+
+    public boolean hasStoredEncryptionIdentity() {
+        return token != null && authenticatedUserId > 0 && Files.exists(encryptionIdentityPath());
+    }
+
+    private Path encryptionIdentityPath() {
+        String server = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                base.resolve("/").toString().getBytes(StandardCharsets.UTF_8));
+        return Path.of(System.getProperty("user.home"), ".java-chat", "identities",
+                server, authenticatedUserId + ".key");
     }
 
     public List<Long> onlineFriendIdsAtLogin() {

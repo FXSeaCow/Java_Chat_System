@@ -62,11 +62,12 @@ public final class LoginFrame extends JFrame {
     private static final Font BODY = new Font(Font.SANS_SERIF, Font.PLAIN, 15);
     private static final Font MEDIUM = new Font(Font.SANS_SERIF, Font.BOLD, 15);
     private static final int AUTH_CARD_DEFAULT_HEIGHT = 360;
-    private static final int AUTH_CARD_LOGIN_HEIGHT = 270;
+    private static final int AUTH_CARD_LOGIN_HEIGHT = 325;
     private static final int AUTH_CARD_FORGOT_HEIGHT = 230;
 
     private final Runnable onAuthenticated;
     private final LoginHandler loginHandler;
+    private final GoogleLoginHandler googleLoginHandler;
     private final RegistrationHandler registrationHandler;
     private final OtpSender otpSender;
     private final PasswordResetHandler passwordResetHandler;
@@ -102,6 +103,11 @@ public final class LoginFrame extends JFrame {
     }
 
     @FunctionalInterface
+    public interface GoogleLoginHandler {
+        void login() throws Exception;
+    }
+
+    @FunctionalInterface
     public interface OtpSender {
         void send(String email) throws Exception;
     }
@@ -116,11 +122,13 @@ public final class LoginFrame extends JFrame {
         long register(String displayName, String email, String password, String otp) throws Exception;
     }
 
-    public LoginFrame(Runnable onAuthenticated, LoginHandler loginHandler, OtpSender otpSender,
+    public LoginFrame(Runnable onAuthenticated, LoginHandler loginHandler, GoogleLoginHandler googleLoginHandler,
+                      OtpSender otpSender,
                       RegistrationHandler registrationHandler, PasswordResetHandler passwordResetHandler) {
         super("Java Chat - Đăng nhập");
         this.onAuthenticated = Objects.requireNonNull(onAuthenticated);
         this.loginHandler = Objects.requireNonNull(loginHandler);
+        this.googleLoginHandler = Objects.requireNonNull(googleLoginHandler);
         this.otpSender = Objects.requireNonNull(otpSender);
         this.passwordResetHandler = Objects.requireNonNull(passwordResetHandler);
         this.registrationHandler = Objects.requireNonNull(registrationHandler);
@@ -232,7 +240,39 @@ public final class LoginFrame extends JFrame {
         forgot.addActionListener(event -> showForgotPassword());
         passwordActions.add(forgot, BorderLayout.EAST);
         card.add(passwordActions);
+        card.add(Box.createVerticalStrut(7));
+        JButton google = new RoundedButton("Đăng nhập với Google", false);
+        google.setIcon(new GoogleIcon());
+        google.setIconTextGap(11);
+        google.setAlignmentX(LEFT_ALIGNMENT);
+        google.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        google.addActionListener(event -> submitGoogle());
+        card.add(google);
         return card;
+    }
+
+    private void submitGoogle() {
+        if (loginPending || registrationPending) return;
+        clearErrors();
+        loginPending = true;
+        submitButton.setEnabled(false);
+        setStatus("Đang mở Google trong trình duyệt…", false);
+        CompletableFuture.runAsync(() -> {
+            try { googleLoginHandler.login(); }
+            catch (Exception error) { throw new CompletionException(error); }
+        }).whenComplete((ignored, error) -> javax.swing.SwingUtilities.invokeLater(() -> {
+            if (!isDisplayable()) return;
+            loginPending = false;
+            if (error != null) {
+                submitButton.setEnabled(true);
+                setStatus(rootCause(error).getMessage() == null
+                        ? "Chưa thể đăng nhập bằng Google. Vui lòng thử lại."
+                        : rootCause(error).getMessage(), true);
+                return;
+            }
+            dispose();
+            onAuthenticated.run();
+        }));
     }
 
     private JPanel buildForgotPasswordCard() {
@@ -1056,6 +1096,31 @@ public final class LoginFrame extends JFrame {
             }
             g.dispose();
             super.paintComponent(graphics);
+        }
+    }
+
+    private static final class GoogleIcon implements javax.swing.Icon {
+        private static final int SIZE = 20;
+        @Override public int getIconWidth() { return SIZE; }
+        @Override public int getIconHeight() { return SIZE; }
+        @Override public void paintIcon(java.awt.Component component, Graphics graphics, int x, int y) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setStroke(new BasicStroke(3.2f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
+            int inset = 3;
+            int diameter = SIZE - inset * 2;
+            g.setColor(new Color(66, 133, 244));
+            g.drawArc(x + inset, y + inset, diameter, diameter, -45, 105);
+            g.setColor(new Color(52, 168, 83));
+            g.drawArc(x + inset, y + inset, diameter, diameter, 60, 78);
+            g.setColor(new Color(251, 188, 5));
+            g.drawArc(x + inset, y + inset, diameter, diameter, 138, 76);
+            g.setColor(new Color(234, 67, 53));
+            g.drawArc(x + inset, y + inset, diameter, diameter, 214, 101);
+            g.setColor(new Color(66, 133, 244));
+            g.drawLine(x + 10, y + 10, x + 18, y + 10);
+            g.drawLine(x + 17, y + 10, x + 17, y + 15);
+            g.dispose();
         }
     }
 
