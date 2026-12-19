@@ -2,7 +2,6 @@ package com.javachat.admin.ui;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JTable;
 import javax.swing.JTextField;
@@ -123,13 +122,13 @@ final class UserManagementPanel extends JPanel {
             int selected = table.getSelectedRow();
             if (selected < 0) return;
             Map<String, Object> user = users.get(table.convertRowIndexToModel(selected));
-            int answer = JOptionPane.showConfirmDialog(this,
+            boolean confirmed = AdminDialog.confirm(this, "Xác nhận xóa người dùng",
                     "Xóa tài khoản " + AdminData.text(user, "display_name") + " ("
                             + AdminData.text(user, "username") + ")?\n"
                             + "Tài khoản sẽ không thể đăng nhập và sẽ biến mất khỏi danh sách. "
                             + "Lịch sử liên quan vẫn được lưu.",
-                    "Xác nhận xóa người dùng", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-            if (answer == JOptionPane.YES_OPTION) onDelete.accept(AdminData.number(user, "id"));
+                    "Xóa người dùng");
+            if (confirmed) onDelete.accept(AdminData.number(user, "id"));
         });
         block.addActionListener(event -> changeStatus(table, users, onStatusChange, "BLOCKED"));
         unblock.addActionListener(event -> changeStatus(table, users, onStatusChange, "ACTIVE"));
@@ -147,11 +146,11 @@ final class UserManagementPanel extends JPanel {
         if (selected < 0) return;
         Map<String, Object> user = users.get(table.convertRowIndexToModel(selected));
         if ("BLOCKED".equals(status)) {
-            int answer = JOptionPane.showConfirmDialog(this,
+            boolean confirmed = AdminDialog.confirm(this, "Xác nhận khóa tài khoản",
                     "Khóa tài khoản " + AdminData.text(user, "display_name")
                             + "? Các phiên đăng nhập hiện tại sẽ kết thúc.",
-                    "Xác nhận khóa tài khoản", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-            if (answer != JOptionPane.YES_OPTION) return;
+                    "Khóa tài khoản");
+            if (!confirmed) return;
         }
         onStatusChange.accept(AdminData.number(user, "id"), status);
     }

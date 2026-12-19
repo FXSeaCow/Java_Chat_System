@@ -36,8 +36,6 @@ public final class AdminTheme {
         UIManager.put("Label.font", BODY);
         UIManager.put("Label.foreground", TEXT);
         UIManager.put("Panel.background", SURFACE);
-        UIManager.put("OptionPane.background", SURFACE);
-        UIManager.put("OptionPane.messageForeground", TEXT);
         UIManager.put("Button.font", MEDIUM);
         UIManager.put("TextField.selectionBackground", PRIMARY_SOFT);
         UIManager.put("PasswordField.selectionBackground", PRIMARY_SOFT);
@@ -242,7 +240,7 @@ public final class AdminTheme {
         return scroll;
     }
 
-    private static void styleScrollBar(JScrollBar bar) {
+    static void styleScrollBar(JScrollBar bar) {
         bar.setPreferredSize(new Dimension(12, 12));
         bar.setUnitIncrement(24);
         bar.setUI(new BasicScrollBarUI() {
@@ -285,10 +283,19 @@ public final class AdminTheme {
         return badge;
     }
 
+    static JButton dangerButton(String text) {
+        return new ActionButton(text, true, DANGER);
+    }
+
     private static final class ActionButton extends JButton {
         private final boolean primary;
+        private final Color accent;
         ActionButton(String text, boolean primary) {
+            this(text, primary, PRIMARY);
+        }
+        ActionButton(String text, boolean primary, Color accent) {
             super(text);
+            this.accent = accent;
             this.primary = primary;
             setFont(MEDIUM);
             setForeground(primary ? Color.WHITE : TEXT);
@@ -302,9 +309,10 @@ public final class AdminTheme {
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            Color fill = primary ? PRIMARY : Color.WHITE;
+            Color fill = primary ? accent : Color.WHITE;
             if (getModel().isPressed()) fill = primary ? PRIMARY_DARK : PRIMARY_SOFT;
             else if (getModel().isRollover()) fill = primary ? new Color(37, 153, 143) : PRIMARY_SOFT;
+            if (accent == DANGER && (getModel().isPressed() || getModel().isRollover())) fill = DANGER.darker();
             if (!isEnabled()) fill = BACKGROUND;
             g.setColor(fill);
             g.fillRoundRect(1, 1, getWidth() - 2, getHeight() - 2, 12, 12);

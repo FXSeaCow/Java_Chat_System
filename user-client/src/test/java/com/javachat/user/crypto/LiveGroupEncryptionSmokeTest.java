@@ -90,9 +90,9 @@ public final class LiveGroupEncryptionSmokeTest {
 
     private static long enroll(LiveApiClient api, String user, String password) throws IOException {
         long id = api.login(user, password);
-        char[] secret = password.toCharArray();
+        char[] secret = java.util.Objects.requireNonNull(System.getenv("JAVA_CHAT_TEST_PIN"), "Set JAVA_CHAT_TEST_PIN").toCharArray();
         try {
-            api.unlockEncryptionIdentity(secret);
+            api.unlockGroupPin(api.pinMode(), secret, false);
             return id;
         } finally {
             Arrays.fill(secret, '\0');

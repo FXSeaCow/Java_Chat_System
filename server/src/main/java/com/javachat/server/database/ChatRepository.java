@@ -100,6 +100,10 @@ public final class ChatRepository {
     }
 
     public Map<String, Object> snapshot() throws SQLException {
+        return snapshot(false);
+    }
+
+    public Map<String, Object> snapshot(boolean directOnly) throws SQLException {
         try (Connection connection = config.openConnection()) {
             connection.setReadOnly(true);
             connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
@@ -121,6 +125,11 @@ public final class ChatRepository {
                     WHERE user_id = ? AND (left_at IS NULL OR conversation_id IN
                         (SELECT conversation_id FROM public.group_details))
                     """;
+            String direct = directOnly
+                    ? " AND conversation_id IN (SELECT id FROM public.conversations WHERE type = 'DIRECT')" : "";
+            String directMessages = directOnly
+                    ? " AND m.conversation_id IN (SELECT id FROM public.conversations WHERE type = 'DIRECT') " : "";
+            mine += direct;
             result.put("conversations", rows(connection,
                     "SELECT id, type, created_by, created_at, updated_at FROM public.conversations "
                             + "WHERE id IN (" + mine + ") ORDER BY updated_at DESC", currentUserId));
@@ -131,7 +140,7 @@ public final class ChatRepository {
                             + "ORDER BY conversation_id, joined_at", currentUserId));
             result.put("hiddenMessageIds", rows(connection,
                     "SELECT h.message_id, m.conversation_id FROM public.message_hidden_for_users h "
-                            + "JOIN public.messages m ON m.id = h.message_id WHERE h.user_id = ?", currentUserId));
+                            + "JOIN public.messages m ON m.id = h.message_id WHERE h.user_id = ?" + directMessages, currentUserId));
             result.put("recalledMessageIds", rows(connection,
                     "SELECT id FROM public.messages WHERE status = 'DELETED' AND conversation_id IN ("
                             + mine + ")", currentUserId));
@@ -151,7 +160,7 @@ public final class ChatRepository {
                         WHERE cm.user_id = ? AND m.id > cm.cleared_through_message_id
                           AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
                               WHERE h.message_id = m.id AND h.user_id = cm.user_id)
-                    """ + VISIBLE_MESSAGE + """
+                    """ + directMessages + VISIBLE_MESSAGE + """
                     ) recent
                     WHERE page_row <= ? ORDER BY created_at, id
                     """, currentUserId, RECENT_MESSAGE_LIMIT);
@@ -165,7 +174,7 @@ public final class ChatRepository {
                       AND m.id > cm.cleared_through_message_id
                       AND NOT EXISTS (SELECT 1 FROM public.message_hidden_for_users h
                           WHERE h.message_id = m.id AND h.user_id = cm.user_id)
-                    """ + VISIBLE_MESSAGE + """
+                    """ + directMessages + VISIBLE_MESSAGE + """
                     GROUP BY m.conversation_id
                     """, currentUserId));
             result.put("unreadCounts", rows(connection, """
@@ -178,7 +187,7 @@ public final class ChatRepository {
                           WHERE h.message_id = m.id AND h.user_id = cm.user_id)
                       AND m.sender_id IS NOT NULL AND m.sender_id <> ?
                       AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
-                    """ + VISIBLE_MESSAGE + """
+                    """ + directMessages + VISIBLE_MESSAGE + """
                     GROUP BY m.conversation_id
                     """, currentUserId, currentUserId));
             connection.commit();

@@ -1,10 +1,8 @@
 package com.javachat.admin.ui;
 
-import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
-import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
@@ -14,14 +12,19 @@ import javax.swing.border.EmptyBorder;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
-import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.Window;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 
 /** Add/edit user form. Status changes remain separate moderation actions. */
-final class AdminUserDialog extends JDialog {
+final class AdminUserDialog extends AdminDialog {
     record Input(String displayName, String username, String email, String password) { }
 
     private final boolean creating;
@@ -33,21 +36,9 @@ final class AdminUserDialog extends JDialog {
     private final JLabel error = new JLabel(" ");
     private Input result;
 
-    private AdminUserDialog(Window owner, Map<String, Object> current) {
-        super(owner, current == null ? "Thêm người dùng" : "Sửa người dùng", ModalityType.APPLICATION_MODAL);
+    AdminUserDialog(Window owner, Map<String, Object> current) {
+        super(owner, current == null ? "Thêm người dùng" : "Sửa thông tin người dùng", Kind.USER, 492);
         creating = current == null;
-        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
-        setSize(510, 610);
-        setMinimumSize(new Dimension(470, 590));
-        setLocationRelativeTo(owner);
-        JPanel root = new JPanel(new BorderLayout(0, 18));
-        root.setBackground(AdminTheme.BACKGROUND);
-        root.setBorder(new EmptyBorder(28, 32, 26, 32));
-        JLabel title = new JLabel(creating ? "Thêm người dùng" : "Sửa thông tin người dùng");
-        title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 24));
-        title.setForeground(AdminTheme.TEXT);
-        root.add(title, BorderLayout.NORTH);
-
         JPanel form = new JPanel();
         form.setOpaque(false);
         form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
@@ -56,24 +47,16 @@ final class AdminUserDialog extends JDialog {
         addField(form, "Email *", email);
         addField(form, creating ? "Mật khẩu * (ít nhất 8 ký tự)"
                 : "Mật khẩu mới (để trống nếu giữ nguyên)", password);
-        addField(form, "Xác nhận mật khẩu", confirmPassword);
+        addField(form, creating ? "Xác nhận mật khẩu *" : "Xác nhận mật khẩu mới", confirmPassword);
         error.setForeground(AdminTheme.DANGER);
         error.setFont(AdminTheme.BODY);
         error.setAlignmentX(LEFT_ALIGNMENT);
+        error.setMaximumSize(new Dimension(Integer.MAX_VALUE, 22));
         form.add(error);
-        root.add(form, BorderLayout.CENTER);
-
-        JPanel actions = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 10, 0));
-        actions.setOpaque(false);
-        JButton cancel = AdminTheme.button("Hủy", false);
         JButton save = AdminTheme.button(creating ? "Thêm người dùng" : "Lưu thay đổi", true);
-        cancel.addActionListener(event -> dispose());
         save.addActionListener(event -> submit());
-        actions.add(cancel);
-        actions.add(save);
-        root.add(actions, BorderLayout.SOUTH);
-        setContentPane(root);
-        getRootPane().setDefaultButton(save);
+        content(form, save, true, false);
+        javax.swing.SwingUtilities.invokeLater(name::requestFocusInWindow);
         if (current != null) {
             name.setText(AdminData.text(current, "display_name"));
             username.setText(AdminData.text(current, "username"));
@@ -83,18 +66,19 @@ final class AdminUserDialog extends JDialog {
 
     static Input showCreate(Window owner) {
         AdminUserDialog dialog = new AdminUserDialog(owner, null);
-        dialog.setVisible(true);
+        dialog.open();
         return dialog.result;
     }
 
     static Input showEdit(Window owner, Map<String, Object> current) {
         AdminUserDialog dialog = new AdminUserDialog(owner, current);
-        dialog.setVisible(true);
+        dialog.open();
         return dialog.result;
     }
 
     private static void addField(JPanel form, String labelText, JTextField field) {
         JLabel label = new JLabel(labelText, SwingConstants.LEFT);
+        label.setLabelFor(field);
         label.setFont(AdminTheme.MEDIUM);
         label.setForeground(AdminTheme.TEXT);
         label.setAlignmentX(LEFT_ALIGNMENT);
@@ -102,13 +86,43 @@ final class AdminUserDialog extends JDialog {
         form.add(Box.createVerticalStrut(5));
         field.setFont(AdminTheme.BODY);
         field.setForeground(AdminTheme.TEXT);
-        field.setBackground(Color.WHITE);
-        field.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(AdminTheme.BORDER), new EmptyBorder(9, 12, 9, 12)));
-        field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 41));
-        field.setAlignmentX(LEFT_ALIGNMENT);
-        form.add(field);
-        form.add(Box.createVerticalStrut(16));
+        field.setBackground(AdminTheme.SURFACE);
+        field.setCaretColor(AdminTheme.PRIMARY_DARK);
+        field.setBorder(new EmptyBorder(8, 12, 8, 12));
+        field.setOpaque(false);
+        JPanel box = new JPanel(new BorderLayout()) {
+            @Override protected void paintComponent(Graphics graphics) {
+                var g = (Graphics2D) graphics.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                        RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(field.hasFocus() ? Color.WHITE : new Color(239, 247, 244));
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+                g.setColor(field.hasFocus() ? AdminTheme.PRIMARY : AdminTheme.BORDER);
+                g.setStroke(new java.awt.BasicStroke(field.hasFocus() ? 2f : 1f));
+                g.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 14, 14);
+                g.dispose();
+            }
+        };
+        box.setOpaque(false);
+        box.setAlignmentX(LEFT_ALIGNMENT);
+        box.setPreferredSize(new Dimension(200, 40));
+        box.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
+        box.add(field);
+        field.addFocusListener(new FocusAdapter() {
+            @Override public void focusGained(FocusEvent event) {
+                box.repaint();
+                box.scrollRectToVisible(new Rectangle(0, -25, box.getWidth(), box.getHeight() + 25));
+            }
+            @Override public void focusLost(FocusEvent event) { box.repaint(); }
+        });
+        form.add(box);
+        form.add(Box.createVerticalStrut(12));
+    }
+
+    private void invalid(JTextField field, String message) {
+        error.setText(message);
+        field.requestFocusInWindow();
+        error.scrollRectToVisible(new Rectangle(error.getSize()));
     }
 
     private void submit() {
@@ -119,23 +133,23 @@ final class AdminUserDialog extends JDialog {
         char[] confirmation = confirmPassword.getPassword();
         try {
             if (displayName.length() < 2 || displayName.length() > 100) {
-                error.setText("Họ tên phải có từ 2 đến 100 ký tự.");
+                invalid(name, "Họ tên phải có từ 2 đến 100 ký tự.");
                 return;
             }
             if (!login.matches("[A-Za-z0-9._-]{3,50}")) {
-                error.setText("Tên đăng nhập cần 3–50 ký tự chữ, số, dấu chấm, _ hoặc -.");
+                invalid(username, "Dùng 3–50 ký tự gồm chữ, số, dấu chấm, _ hoặc -.");
                 return;
             }
             if (address.length() > 255 || !address.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
-                error.setText("Email không hợp lệ.");
+                invalid(email, "Email không hợp lệ.");
                 return;
             }
             if ((creating || secret.length > 0) && (secret.length < 8 || secret.length > 72)) {
-                error.setText("Mật khẩu phải có từ 8 đến 72 ký tự.");
+                invalid(password, "Mật khẩu phải có từ 8 đến 72 ký tự.");
                 return;
             }
             if (!Arrays.equals(secret, confirmation)) {
-                error.setText("Xác nhận mật khẩu không khớp.");
+                invalid(confirmPassword, "Xác nhận mật khẩu không khớp.");
                 return;
             }
             result = new Input(displayName, login, address, secret.length == 0 ? null : new String(secret));

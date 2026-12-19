@@ -32,12 +32,17 @@ public final class AiServiceSmokeTest {
             require(messages.size() == 2, "Expected instruction and user message");
             require("system".equals(Json.object(messages.get(0)).get("role")), "System role missing");
             require("user".equals(Json.object(messages.get(1)).get("role")), "User role missing");
-            String reply = call == 1
+            if (call == 2) {
+                require(Json.object(messages.getFirst()).get("content").toString().contains("Tóm tắt"),
+                        "Missing summary instruction");
+                require("[1] test".equals(Json.object(messages.getLast()).get("content")), "Wrong history");
+            }
+            String reply = call <= 2
                     ? "{\"choices\":[{\"message\":{\"content\":\"  Xin chào!  \"}}],"
                     + "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}"
                     : "{\"error\":{\"message\":\"secret provider detail\"}}";
             byte[] bytes = reply.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(call == 1 ? 200 : 429, bytes.length);
+            exchange.sendResponseHeaders(call <= 2 ? 200 : 429, bytes.length);
             try (var out = exchange.getResponseBody()) { out.write(bytes); }
         });
         provider.start();
@@ -51,6 +56,7 @@ public final class AiServiceSmokeTest {
             AiService.Completion answer = service.complete(AiDtos.Action.REWRITE, "xin chao");
             require("Xin chào!".equals(answer.text()) && answer.inputTokens() == 12
                     && answer.outputTokens() == 3, "Provider response was parsed incorrectly");
+            service.complete(AiDtos.Action.SUMMARIZE, "[1] test");
             try {
                 service.complete(AiDtos.Action.SUGGEST, "hello");
                 throw new AssertionError("Provider error was accepted");

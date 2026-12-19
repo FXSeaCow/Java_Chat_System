@@ -3,7 +3,6 @@ package com.javachat.admin.ui;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JTable;
 import javax.swing.JTextField;
@@ -62,16 +61,10 @@ final class GroupListPanel extends JPanel {
     private void showSelection(JTable table, List<Map<String, Object>> groups) {
         int row = table.getSelectedRow();
         if (row < 0) {
-            JOptionPane.showMessageDialog(this, "Hãy chọn một nhóm trong danh sách.", "Chưa chọn nhóm", JOptionPane.INFORMATION_MESSAGE);
+            AdminDialog.notice(this, "Chưa chọn nhóm", "Hãy chọn một nhóm trong danh sách.", AdminDialog.Kind.INFO);
             return;
         }
         Map<String, Object> group = groups.get(table.convertRowIndexToModel(row));
-        JOptionPane.showMessageDialog(this,
-                "Nhóm: " + AdminData.text(group, "name")
-                        + "\nChủ nhóm: " + AdminData.text(group, "owner_name")
-                        + "\nNgày tạo: " + AdminData.time(group, "created_at")
-                        + "\nMô tả: " + AdminData.text(group, "description")
-                        + "\n\nThành viên và quản trị viên:\n" + AdminData.text(group, "member_details"),
-                "Chi tiết nhóm", JOptionPane.INFORMATION_MESSAGE);
+        AdminDialog.groupDetails(this, group).open();
     }
 }

@@ -4,6 +4,7 @@ import com.javachat.shared.dto.ChatDtos.ConversationSummary;
 import com.javachat.shared.model.ConversationType;
 import com.javachat.shared.model.User;
 
+import com.javachat.user.ui.ActionButton;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -102,6 +103,7 @@ public final class ConversationListPanel extends JPanel {
     private Consumer<ConversationSummary> selectionListener = ignored -> { };
     private boolean updatingConversations;
     private Runnable findPeopleListener = () -> { };
+    private final ActionButton unlock = new ActionButton("Mở khóa chat nhóm", ActionButton.Style.SECONDARY);
     private Runnable createGroupListener = () -> { };
     private Consumer<User> openOnlineFriend = ignored -> { };
 
@@ -190,6 +192,10 @@ public final class ConversationListPanel extends JPanel {
         recent.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
         recent.setForeground(MUTED);
         recent.setAlignmentX(LEFT_ALIGNMENT);
+        unlock.setVisible(false);
+        unlock.setAlignmentX(LEFT_ALIGNMENT);
+        unlock.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
+        top.add(unlock);
         top.add(recent);
         onlineStrip.setBackground(ChatTheme.MILK);
         onlineStrip.setBorder(BorderFactory.createEmptyBorder(9, 0, 0, 0));
@@ -364,6 +370,12 @@ public final class ConversationListPanel extends JPanel {
 
     public void setFindPeopleListener(Runnable listener) {
         findPeopleListener = listener == null ? () -> { } : listener;
+    }
+
+    public void setUnlockGroupsListener(Runnable listener) {
+        for (var action : unlock.getActionListeners()) unlock.removeActionListener(action);
+        if (listener != null) unlock.addActionListener(event -> listener.run());
+        unlock.setVisible(listener != null);
     }
 
     public void setCreateGroupListener(Runnable listener) {

@@ -17,6 +17,7 @@ import com.javachat.user.ui.auth.LoginFrame;
 import com.javachat.user.ui.EChatDialog;
 
 import javax.swing.JOptionPane;
+import com.javachat.user.ui.groups.GroupPinDialog;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import java.awt.event.WindowAdapter;
@@ -61,44 +62,10 @@ public final class UserClientApp {
             frame.setLogoutListener(() -> logout(frame, api));
             frame.setPasswordChangeListener(request -> changePassword(frame, api, request));
             frame.setVisible(true);
-            if (api.isEncryptionUnlocked()) {
-                loadLive(frame, api);
-            } else {
-                var password = new javax.swing.JPasswordField(24);
-                int choice = JOptionPane.showConfirmDialog(frame, new Object[]{
-                        "Nhập mật khẩu đã dùng để bảo vệ khóa chat nhóm trên máy này.", password
-                }, "Mở khóa chat nhóm", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-                if (choice != JOptionPane.OK_OPTION) {
-                    loadLive(frame, api);
-                    return;
-                }
-                char[] previousPassword = password.getPassword();
-                password.setText("");
-                CompletableFuture.runAsync(() -> {
-                    try {
-                        api.unlockEncryptionIdentity(previousPassword);
-                    } catch (java.io.IOException error) {
-                        throw new CompletionException(error);
-                    } finally {
-                        java.util.Arrays.fill(previousPassword, '\0');
-                    }
-                }).whenComplete((ignored, error) -> SwingUtilities.invokeLater(() -> {
-                    if (!frame.isDisplayable()) return;
-                    if (error != null) showError(frame, "Không thể mở khóa chat nhóm.", error);
-                    loadLive(frame, api);
-                }));
-            }
+            loadLive(frame, api);
         }, (loginName, password) -> {
             LiveApiClient api = new LiveApiClient();
             api.login(loginName, password);
-            char[] keyPassword = password.toCharArray();
-            try {
-                api.unlockEncryptionIdentity(keyPassword);
-            } catch (java.io.IOException error) {
-                System.err.println("Không thể mở khóa mã hóa nhóm trên thiết bị này.");
-            } finally {
-                java.util.Arrays.fill(keyPassword, '\0');
-            }
             authenticatedApi.set(api);
             CompletableFuture.runAsync(() -> {
                 try {
@@ -185,12 +152,39 @@ public final class UserClientApp {
         }
     }
 
+    private static void configureDeviceTrust(MainFrame frame, LiveApiClient api) {
+        frame.setForgetDeviceListener(api.isTrusted() ? () -> {
+            try {
+                api.forgetDevice();
+                frame.setForgetDeviceListener(null);
+                EChatDialog.message(frame, "Chat nhóm",
+                        "Từ lần đăng nhập sau, bạn cần nhập PIN khi mở chat nhóm.", EChatDialog.Kind.INFO);
+            } catch (java.io.IOException error) {
+                showError(frame, "Chưa tắt được tính năng tự mở chat nhóm.", error);
+            }
+        } : null);
+    }
+
     private static void bind(MainFrame frame, MockChatStore initial, LiveApiClient api) {
         AtomicReference<MockChatStore> current = new AtomicReference<>(initial);
         Set<Long> loadingHistory = new HashSet<>();
         Set<Long> failedHistory = new HashSet<>();
         var groupRequestIds = new java.util.concurrent.ConcurrentHashMap<
                 com.javachat.shared.dto.GroupDtos.GroupCreateRequest, java.util.UUID>();
+        if (api != null) configureDeviceTrust(frame, api);
+        if (api != null && !api.isEncryptionUnlocked()) {
+            frame.setUnlockGroupsListener(() -> {
+                if (!api.isEncryptionUnlocked()) GroupPinDialog.show(frame, api);
+                if (!api.isEncryptionUnlocked()) return;
+                configureDeviceTrust(frame, api);
+                CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current))
+                        .whenComplete((ignored, error) -> SwingUtilities.invokeLater(() -> {
+                            if (!frame.isDisplayable()) return;
+                            if (error == null) frame.setUnlockGroupsListener(null);
+                            else showError(frame, "Chưa tải được nhóm. Hãy bấm mở khóa để thử lại.", error);
+                        }));
+            });
+        }
         frame.setCurrentUserId(initial.currentUserId());
         frame.bindGlobalSearch(initial, api == null ? null : api::messageHistory);
         frame.setNicknameListener(request -> runRemote(frame, api, current, () -> {
@@ -308,6 +302,9 @@ public final class UserClientApp {
             frame.setMessages(conversationId, current.get().messages(conversationId));
             frame.setConversationMembers(conversationId, current.get().conversationMembers(conversationId));
             frame.setConversationBlocked(conversationId, current.get().isBlockedDirect(conversationId) || current.get().isArchivedGroup(conversationId));
+            if (api != null && !current.get().isBlockedDirect(conversationId)
+                    && !current.get().isArchivedGroup(conversationId))
+                frame.offerUnreadSummary(item, current.get(), api::messageHistory, api::aiChat);
             markReadIfVisible(frame, api, current);
         });
         frame.setLoadOlderMessagesListener(conversationId -> {
@@ -519,7 +516,8 @@ public final class UserClientApp {
                 } else if (event.type() == MessageType.MESSAGE_CREATED_EVENT) {
                     if (event.payload().isJsonObject() && event.payload().getAsJsonObject().has("groupKeyVersion")
                             && !event.payload().getAsJsonObject().get("groupKeyVersion").isJsonNull()) {
-                        CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current));
+                        if (api.isEncryptionUnlocked())
+                            CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current));
                         return;
                     }
                     ChatMessage message = ProtocolJson.payload(event.payload(), ChatMessage.class);
@@ -558,6 +556,8 @@ public final class UserClientApp {
                         || event.type() == MessageType.GROUP_CREATED_EVENT
                         || event.type() == MessageType.GROUP_MEMBER_ADDED_EVENT
                         || event.type() == MessageType.GROUP_MEMBER_REMOVED_EVENT) {
+                    if (!api.isEncryptionUnlocked() && event.type() != MessageType.FRIEND_REQUEST_RECEIVED_EVENT
+                            && event.type() != MessageType.FRIEND_REQUEST_UPDATED_EVENT) return;
                     CompletableFuture.runAsync(() -> syncLiveSnapshot(frame, api, current));
                     var payload = event.payload();
                     if (payload != null && payload.isJsonObject()) {
@@ -778,9 +778,10 @@ public final class UserClientApp {
     private static void syncLiveSnapshot(MainFrame frame, LiveApiClient api,
                                          AtomicReference<MockChatStore> current) {
         try {
+            boolean locked = !api.isEncryptionUnlocked();
             MockChatStore latest = MockChatStore.fromSnapshot(api.snapshot());
             SwingUtilities.invokeLater(() -> {
-                if (!frame.isDisplayable()) return;
+                if (!frame.isDisplayable() || (locked && api.isEncryptionUnlocked())) return;
                 current.get().mergeLiveSnapshot(latest);
                 refreshSnapshot(frame, current.get());
                 refreshLiveMessages(frame, current.get());

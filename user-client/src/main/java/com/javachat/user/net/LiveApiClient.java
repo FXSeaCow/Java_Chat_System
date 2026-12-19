@@ -49,10 +49,24 @@ public final class LiveApiClient {
     private volatile KeyPair encryptionIdentity;
     private volatile List<Long> onlineFriendIdsAtLogin = List.of();
 
+    public enum PinMode { CREATE, LEGACY_LOCKED, UNLOCK, UNAVAILABLE }
+    private KeyPair legacyIdentity;
+    private volatile boolean trusted;
+    private int failures;
+    private long retryAfter;
+    private volatile java.util.Set<Long> directIds = java.util.Set.of();
+
+    private final Path identities;
+
     public LiveApiClient() throws IOException {
-        networkConfig = ClientNetworkConfig.load();
-        String value = System.getenv().getOrDefault("JAVA_CHAT_API_URL", networkConfig.httpBase().toString());
-        base = URI.create(value);
+        this(ClientNetworkConfig.load(), Path.of(System.getProperty("user.home"), ".java-chat", "identities"),
+                System.getenv("JAVA_CHAT_API_URL"));
+    }
+
+    LiveApiClient(ClientNetworkConfig config, Path identities, String override) throws IOException {
+        this.identities = identities;
+        networkConfig = config;
+        base = override == null ? config.httpBase() : URI.create(override);
         if (!"http".equals(base.getScheme()) || base.getHost() == null
                 || !InetAddress.getByName(base.getHost()).isLoopbackAddress()) {
             throw new IllegalArgumentException("Development API URL must use HTTP on loopback");
@@ -60,11 +74,22 @@ public final class LiveApiClient {
     }
 
     public Map<String, Object> snapshot() throws IOException {
-        return decodeMessages(request("GET", "/api/snapshot", null));
+        if (isEncryptionUnlocked()) return decodeMessages(request("GET", "/api/snapshot", null));
+        var data = request("GET", "/api/snapshot/direct", null);
+        var ids = new java.util.HashSet<Long>();
+        for (Object item : Json.array(data.get("conversations"))) {
+            var row = Json.object(item);
+            if (!"DIRECT".equals(row.get("type"))) throw new IOException("Unexpected group data");
+            ids.add(((Number) row.get("id")).longValue());
+        }
+        directIds = java.util.Set.copyOf(ids);
+        return data;
     }
 
     public MessageHistoryResponse messageHistory(long conversationId, Long beforeId, int limit)
             throws IOException {
+        if (!isEncryptionUnlocked() && !directIds.contains(conversationId))
+            throw new IOException("Hãy mở khóa chat nhóm trước.");
         String path = "/api/messages/history?conversationId=" + conversationId + "&limit=" + limit
                 + (beforeId == null ? "" : "&beforeId=" + beforeId);
         Map<String, Object> page = decodeMessages(request("GET", path, null));
@@ -123,34 +148,113 @@ public final class LiveApiClient {
         onlineFriendIdsAtLogin = Json.array(result.get("onlineFriendIds")).stream()
                 .map(value -> ((Number) value).longValue()).toList();
         authenticatedUserId = ((Number) result.get("userId")).longValue();
+        encryptionIdentity = null;
+        legacyIdentity = null;
+        directIds = java.util.Set.of();
+        trusted = false;
+        PinMode mode = pinMode();
+        if (mode == PinMode.UNLOCK) {
+            var remembered = LocalIdentityStore.remembered(identityFile(), java.time.Instant.now());
+            if (remembered != null) {
+                try {
+                    registerIdentity(remembered);
+                    trusted = true;
+                } catch (IOException unavailable) {
+                    // A failed registration must not prevent access to direct chats.
+                }
+            }
+        } else if (mode == PinMode.LEGACY_LOCKED) {
+            char[] previous = password.toCharArray();
+            try {
+                legacyIdentity = LocalIdentityStore.load(identityFile(), previous);
+            } catch (IOException | GeneralSecurityException ignored) {
+                // A password change can leave the old file protected by a previous password.
+            } finally {
+                java.util.Arrays.fill(previous, '\0');
+            }
+        }
         return authenticatedUserId;
     }
 
-    public synchronized KeyPair unlockEncryptionIdentity(char[] password) throws IOException {
-        if (token == null || authenticatedUserId <= 0) throw new IllegalStateException("Login is required");
+    Path identityFile() {
         String server = Base64.getUrlEncoder().withoutPadding().encodeToString(
                 base.resolve("/").toString().getBytes(StandardCharsets.UTF_8));
-        Path file = Path.of(System.getProperty("user.home"), ".java-chat", "identities",
-                server, authenticatedUserId + ".key");
+        return identities.resolve(server).resolve(authenticatedUserId + ".key");
+    }
+
+    public PinMode pinMode() {
+        if (token == null || authenticatedUserId <= 0) return PinMode.UNAVAILABLE;
+        Path file = identityFile();
+        if (Files.notExists(file)) return PinMode.CREATE;
         try {
-            KeyPair identity;
-            if (Files.notExists(file)) {
-                identity = GroupMessageCrypto.generateIdentity();
-                try {
-                    LocalIdentityStore.saveNew(file, password, identity);
-                } catch (java.nio.file.FileAlreadyExistsException concurrentEnrollment) {
-                    identity = LocalIdentityStore.load(file, password);
-                }
+            if (LocalIdentityStore.usesPin(file)) return PinMode.UNLOCK;
+            return legacyIdentity == null ? PinMode.LEGACY_LOCKED : PinMode.CREATE;
+        } catch (IOException error) {
+            return PinMode.UNAVAILABLE;
+        }
+    }
+
+    public boolean isTrusted() {
+        return trusted && isEncryptionUnlocked();
+    }
+
+    public void forgetDevice() throws IOException {
+        LocalIdentityStore.forget(identityFile());
+        trusted = false;
+    }
+
+    public synchronized void unlockGroupPin(PinMode expected, char[] pin, boolean remember) throws IOException {
+        encryptionIdentity = null;
+        PinMode mode = pinMode();
+        if (mode == PinMode.UNAVAILABLE || mode == PinMode.LEGACY_LOCKED || expected != mode)
+            throw new IOException("Không thể mở dữ liệu nhóm. Hãy thử lại trên máy đã dùng.");
+        long remaining = retryAfter - System.currentTimeMillis();
+        if (remaining > 0) throw new IOException("Vui lòng thử lại sau " + ((remaining + 999) / 1000) + " giây.");
+        Path file = identityFile();
+        KeyPair identity;
+        try {
+            if (mode == PinMode.UNLOCK) {
+                identity = LocalIdentityStore.loadPin(file, pin);
             } else {
-                identity = LocalIdentityStore.load(file, password);
+                identity = legacyIdentity;
+                boolean migrate = identity != null;
+                if (!migrate) identity = GroupMessageCrypto.generateIdentity();
+                LocalIdentityStore.savePin(file, pin, identity, migrate);
+                legacyIdentity = null;
             }
+        } catch (javax.crypto.AEADBadTagException wrong) {
+            if (++failures >= 5) {
+                failures = 0;
+                retryAfter = System.currentTimeMillis() + 30_000;
+                throw new IOException("Nhập sai 5 lần. Vui lòng chờ 30 giây rồi thử lại.");
+            }
+            throw new IOException("Mã PIN chưa đúng. Hãy nhập lại 6 chữ số.");
+        } catch (GeneralSecurityException | IOException error) {
+            throw new IOException("Không thể đọc hoặc lưu khóa nhóm trên máy này.", error);
+        }
+        failures = 0;
+        registerIdentity(identity);
+        trusted = false;
+        try {
+            if (remember) {
+                LocalIdentityStore.remember(file, identity, java.time.Instant.now());
+                trusted = true;
+            } else LocalIdentityStore.forget(file);
+        } catch (IOException error) {
+            throw new IOException("Đã mở nhóm nhưng chưa lưu được tùy chọn ghi nhớ máy.", error);
+        }
+    }
+
+    private void registerIdentity(KeyPair identity) throws IOException {
+        try {
             post("/api/encryption/identity", Map.of("publicKey",
                     Base64.getEncoder().encodeToString(identity.getPublic().getEncoded())));
-            encryptionIdentity = identity;
-            return identity;
-        } catch (GeneralSecurityException error) {
-            throw new IOException("Cannot unlock the local encryption identity", error);
+        } catch (IOException error) {
+            if (error instanceof ApiException api && api.statusCode() == 400)
+                throw new IOException("Hãy dùng máy đã thiết lập chat nhóm cho tài khoản này.", error);
+            throw new IOException("Đã lưu PIN. Hãy kiểm tra kết nối rồi nhập lại mã.", error);
         }
+        encryptionIdentity = identity;
     }
 
     public Map<String, Object> prepareRotation(long conversationId, Long added, Long removed)
@@ -284,6 +388,8 @@ public final class LiveApiClient {
             token = null;
             encryptionIdentity = null;
             authenticatedUserId = 0;
+            legacyIdentity = null;
+            directIds = java.util.Set.of();
         }
     }
 
@@ -293,6 +399,8 @@ public final class LiveApiClient {
         token = null;
         encryptionIdentity = null;
         authenticatedUserId = 0;
+        legacyIdentity = null;
+        directIds = java.util.Set.of();
     }
 
     private Map<String, Object> request(String method, String path, Object body) throws IOException {

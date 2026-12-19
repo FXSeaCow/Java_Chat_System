@@ -71,8 +71,20 @@ gần đây làm ngữ cảnh, kể cả khi ô trắng đang trống.
 Kết quả thay nội dung trong ô này và có thể sửa tiếp. Bấm **Chèn vào ô nhập**
 trước khi gửi. Nội dung dùng cho yêu cầu AI được gửi đến nhà cung cấp và
 ghi trong bảng `ai_requests`; kể cả khi đó là tin nhắn nhóm đã giải mã trên client.
+Khi mở hội thoại có tin chưa đọc, chọn **Tóm tắt bằng AI** trước khi chuyển
+sang hội thoại khác. Ứng dụng giữ mốc chưa đọc lúc mở chat, kể cả khi bộ đếm đã
+về 0. Chỉ sau khi bạn xác nhận, tên người gửi và văn bản đã giải mã mới được gửi
+đến server và nhà cung cấp AI. Với `SUMMARIZE`, bảng `ai_requests` chỉ lưu dấu
+`[SUMMARIZE]` thay cho nội dung đầu vào và đầu ra.
+
+Ứng dụng xét tối đa 200 tin đến gần nhất trong phần chưa đọc, tải thêm tối đa
+5 trang lịch sử. Bỏ qua tệp, ảnh, tin hệ thống, tin đã thu hồi và tin chưa giải mã.
+Giới hạn mỗi tin là 3.000 ký tự, toàn bộ yêu cầu là 24.000 ký tự. Kiểm tra số tin
+trong hộp xác nhận và bấm **Tin gốc** cạnh các ý có nguồn để đối chiếu.
+Hãy build lại cả server và client trước khi sử dụng.
+
 API `POST /api/ai/chat` cần Bearer token, nhận `conversationId`, `action`
-(`SUGGEST` hoặc `REWRITE`) và `prompt`, rồi trả `requestId`, `response`, `model`
+(`SUGGEST`, `REWRITE` hoặc `SUMMARIZE`) và `prompt`, rồi trả `requestId`, `response`, `model`
 và số token. Server chỉ cho phép thành viên hiện tại của hội thoại gọi API này.
 
 Kiểm tra kết nối khi cần:
@@ -91,15 +103,30 @@ schema hiện tại, kể cả khi vừa tạo database bằng `database/schema.
 Migration chỉ thêm cấu trúc lưu khóa và metadata, giữ nguyên nội dung tin nhắn cũ.
 Cập nhật cả server và desktop client trước khi gửi tin nhóm.
 
-Mỗi thành viên cần đăng nhập bằng client mới để đăng ký khóa công khai trước khi
+Mỗi thành viên cần tạo PIN trên client mới để đăng ký khóa công khai trước khi
 được thêm vào nhóm mã hóa. Với nhóm có sẵn, chủ nhóm hoặc quản trị viên khởi tạo
 khóa khi gửi tin mới đầu tiên hoặc đổi thành viên. Lịch sử nhóm đã rời vẫn có thể
 đọc trên thiết bị giữ khóa tương ứng.
 
-Client lưu khóa riêng trong thư mục `.java-chat/identities` của người dùng hệ
-điều hành. Nếu đổi mật khẩu tài khoản, nhập mật khẩu cũ khi client yêu cầu mở
-khóa nhóm. Mất file khóa hoặc mật khẩu mở khóa sẽ mất khả năng giải mã lịch sử
-đã mã hóa trên thiết bị đó. Tính năng hỗ trợ một thiết bị cho mỗi tài khoản.
+Đăng nhập để dùng chat riêng ngay. Chọn **Mở khóa chat nhóm** trong danh sách
+tin nhắn để tạo và xác nhận PIN 6 chữ số lần đầu hoặc nhập PIN đã tạo.
+Khi chưa mở khóa, ứng dụng chỉ tải chat riêng. Nếu đang dùng máy cá nhân trên
+Windows, có thể chọn **Tự mở chat nhóm trên máy này trong 30 ngày**. Lựa chọn
+này có hiệu lực cả sau khi đăng xuất và đặt lại mật khẩu. Để tắt cho các lần
+đăng nhập sau, vào hồ sơ và chọn **Tắt tự mở chat nhóm**.
+
+Nếu còn dùng phiên bản bảo vệ khóa bằng mật khẩu đăng nhập, hãy tạo PIN trên
+máy đang dùng trước khi đổi mật khẩu. Ứng dụng tự chuyển khóa cũ nếu mật khẩu
+đăng nhập hiện tại vẫn mở được khóa. Nếu đã đặt lại mật khẩu trước khi chuyển
+và không còn phiên nào mở được khóa, ứng dụng giữ nguyên tệp cũ và không thể
+tự khôi phục tin nhắn đã mã hóa.
+
+Client lưu khóa riêng trong thư mục `.java-chat/identities` của người dùng hệ điều hành
+và dùng thêm DPAPI trên Windows. Nếu chọn tự mở, Windows bảo vệ thêm một bản
+khóa riêng có thời hạn trong tệp .trusted. Ứng dụng không lưu mã PIN. PIN chỉ dùng trên máy này. Đổi mật khẩu đăng nhập
+không đổi PIN. Tính năng hỗ trợ một thiết bị cho mỗi tài khoản. Chưa có cơ chế
+khôi phục lịch sử đã mã hóa nếu quên PIN, mất file khóa hoặc mất quyền truy cập
+vào hồ sơ Windows đã lưu khóa.
 
 ### CMD trong VS Code
 
@@ -152,8 +179,9 @@ Trong cửa sổ còn lại, chạy ứng dụng chat:
 ```
 
 Khi chạy client trực tiếp bằng `java -cp` hoặc cấu hình Run của VS Code, đặt
-`common/target/classes` trước `user-client/target/dependency/*`. JAR `common` đã sao chép
-trong `target/dependency` có thể là bản cũ và gây `NoSuchMethodError` khi mở hội thoại.
+`common/target/classes` trước `user-client/target/dependency/*`. Maven chỉ sao chép
+thư viện bên ngoài vào thư mục dependency của client. Thứ tự này giúp client dùng
+đúng mã mới kể cả khi thư mục còn chứa JAR `common` từ lần build cũ.
 
 Client kết nối đến `http://127.0.0.1:8080` theo mặc định. Nếu đổi `server.port`
 trong `config.properties`, đặt `JAVA_CHAT_API_URL` cho client trước khi chạy,

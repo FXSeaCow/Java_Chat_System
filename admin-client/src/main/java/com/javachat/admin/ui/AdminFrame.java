@@ -284,7 +284,7 @@ public final class AdminFrame extends JFrame {
     }
 
     private void showError(Throwable error) {
-        JOptionPane.showMessageDialog(this, error.getMessage(), "Lỗi API quản trị", JOptionPane.ERROR_MESSAGE);
+        AdminDialog.notice(this, "Lỗi API quản trị", error.getMessage(), AdminDialog.Kind.ERROR);
     }
 
     private void installRailHover(Component component) {

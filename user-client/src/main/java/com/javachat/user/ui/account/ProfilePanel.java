@@ -80,6 +80,7 @@ public final class ProfilePanel extends JPanel {
     private final JButton reset = secondary("Hoàn tác");
     private final JButton save = primary("Lưu thay đổi");
     private final JButton changePassword = secondary("Đổi mật khẩu");
+    private final JButton forgetDevice = secondary("Tắt tự mở chat nhóm");
     private final JButton logout = new ActionButton("Đăng xuất", ActionButton.Style.DANGER);
     private Consumer<ProfileUpdateRequest> updateListener = ignored -> { };
     private Consumer<ChangePasswordRequest> passwordChangeListener = ignored -> { };
@@ -149,6 +150,12 @@ public final class ProfilePanel extends JPanel {
 
     public void setUpdateListener(Consumer<ProfileUpdateRequest> listener) {
         updateListener = listener == null ? ignored -> { } : listener;
+    }
+
+    public void setForgetDeviceListener(Runnable listener) {
+        for (var action : forgetDevice.getActionListeners()) forgetDevice.removeActionListener(action);
+        if (listener != null) forgetDevice.addActionListener(event -> listener.run());
+        forgetDevice.setVisible(listener != null);
     }
 
     public void setLogoutListener(Runnable listener) {
@@ -315,6 +322,11 @@ public final class ProfilePanel extends JPanel {
         buttons.add(reset);
         buttons.add(save);
         footer.add(buttons, BorderLayout.CENTER);
+        forgetDevice.setVisible(false);
+        JPanel trust = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        trust.setOpaque(false);
+        trust.add(forgetDevice);
+        footer.add(trust, BorderLayout.SOUTH);
         return footer;
     }
 

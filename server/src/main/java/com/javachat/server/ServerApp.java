@@ -165,11 +165,11 @@ public class ServerApp implements DisposableBean {
         try {
             String path = request.getRequestURI();
             String method = request.getMethod();
-            if ("GET".equals(method) && "/api/snapshot".equals(path)) {
+            if ("GET".equals(method) && ("/api/snapshot".equals(path) || "/api/snapshot/direct".equals(path))) {
                 long userId = authenticatedUser(request, response, accounts);
                 if (userId < 0) return;
                 ChatRepository repository = new ChatRepository(databaseConfig, userId);
-                Map<String, Object> snapshot = repository.snapshot();
+                Map<String, Object> snapshot = repository.snapshot(path.endsWith("/direct"));
                 snapshot.put("onlineFriendIds", repository.onlineFriendIds(PRESENCE.onlineUserIds()));
                 respond(response, 200, snapshot);
                 return;

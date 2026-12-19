@@ -76,6 +76,7 @@ public final class MainFrame extends JFrame {
     private final JPanel detail = new JPanel(new BorderLayout());
     private final ChatPanel chat = new ChatPanel();
     private final PeopleSearchPanel peopleSearch = new PeopleSearchPanel();
+    private Runnable unlockGroups;
     private final GroupCreatePanel groupCreate = new GroupCreatePanel();
     private final GroupManagementPanel groupManagement = new GroupManagementPanel();
     private final ProfilePanel profile = new ProfilePanel();
@@ -219,8 +220,15 @@ public final class MainFrame extends JFrame {
         conversations.setFindPeopleListener(this::showPeopleSearch);
         friends.setFindPeopleListener(this::showPeopleSearch);
         peopleSearch.setBackListener(this::showFriends);
-        conversations.setCreateGroupListener(() -> showDetail(groupCreate));
+        conversations.setCreateGroupListener(() -> {
+            if (unlockGroups != null) unlockGroups.run();
+            else showDetail(groupCreate);
+        });
         peopleSearch.setGroupListener(user -> {
+            if (unlockGroups != null) {
+                unlockGroups.run();
+                return;
+            }
             showChats();
             showDetail(groupCreate);
             groupCreate.preselectMember(user.id());
@@ -716,6 +724,10 @@ public final class MainFrame extends JFrame {
         profile.setUpdateListener(listener);
     }
 
+    public void setForgetDeviceListener(Runnable listener) {
+        profile.setForgetDeviceListener(listener);
+    }
+
     public void setLogoutListener(Runnable listener) {
         profile.setLogoutListener(listener);
     }
@@ -812,6 +824,11 @@ public final class MainFrame extends JFrame {
 
     public void setLoadOlderMessagesListener(LongConsumer listener) {
         chat.setLoadOlderListener(listener);
+    }
+
+    public void offerUnreadSummary(ConversationSummary item, com.javachat.user.mock.MockChatStore store,
+                                   GlobalMessageSearch.History history, UnreadSummaryPanel.Generator generator) {
+        chat.unreadSummary.offer(item, store, history, generator);
     }
 
     public void bindGlobalSearch(com.javachat.user.mock.MockChatStore store, GlobalMessageSearch.History history) {
@@ -925,6 +942,11 @@ public final class MainFrame extends JFrame {
 
     public void setNicknameListener(Consumer<com.javachat.shared.dto.GroupDtos.NicknameRequest> listener) {
         groupManagement.setNicknameListener(listener);
+    }
+
+    public void setUnlockGroupsListener(Runnable listener) {
+        unlockGroups = listener;
+        conversations.setUnlockGroupsListener(listener);
     }
 
     public void setCreateGroupListener(Consumer<GroupCreateRequest> listener) { groupCreate.setCreateListener(listener); }

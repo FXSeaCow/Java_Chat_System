@@ -3,7 +3,6 @@ package com.javachat.admin.ui;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JTable;
 import javax.swing.JTextField;
@@ -126,24 +125,24 @@ final class SpamReportPanel extends JPanel {
                            BiConsumer<Long, String> onUserStatusChange) {
         int row = table.getSelectedRow();
         if (row < 0) {
-            JOptionPane.showMessageDialog(this, "Hãy chọn một báo cáo trước khi khóa tài khoản.");
+            AdminDialog.notice(this, "Chưa chọn báo cáo", "Hãy chọn một báo cáo trước khi khóa tài khoản.", AdminDialog.Kind.INFO);
             return;
         }
         Map<String, Object> report = reports.get(table.convertRowIndexToModel(row));
         long userId = AdminData.number(report, "target_user_id");
         if (userId == 0) {
-            JOptionPane.showMessageDialog(this, "Tin nhắn này không còn tài khoản người gửi để khóa.");
+            AdminDialog.notice(this, "Không thể khóa tài khoản", "Tin nhắn này không còn tài khoản người gửi để khóa.", AdminDialog.Kind.INFO);
             return;
         }
         if ("BLOCKED".equals(AdminData.text(report, "target_status"))) {
-            JOptionPane.showMessageDialog(this, "Tài khoản này đã bị khóa.");
+            AdminDialog.notice(this, "Tài khoản đã bị khóa", "Bạn không cần khóa lại tài khoản này.", AdminDialog.Kind.INFO);
             return;
         }
-        int answer = JOptionPane.showConfirmDialog(this,
+        boolean confirmed = AdminDialog.confirm(this, "Xác nhận khóa tài khoản",
                 "Khóa tài khoản @" + AdminData.text(report, "target_username")
                         + " và đăng xuất mọi phiên đang hoạt động?",
-                "Xác nhận khóa tài khoản", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-        if (answer == JOptionPane.YES_OPTION) onUserStatusChange.accept(userId, "BLOCKED");
+                "Khóa tài khoản");
+        if (confirmed) onUserStatusChange.accept(userId, "BLOCKED");
     }
 
     private static String statusLabel(String status) {
@@ -159,12 +158,12 @@ final class SpamReportPanel extends JPanel {
                               BiConsumer<Long, String> onStatusChange, String status) {
         int row = table.getSelectedRow();
         if (row < 0) {
-            JOptionPane.showMessageDialog(this, "Hãy chọn một báo cáo trước khi xử lý.", "Chưa chọn báo cáo", JOptionPane.WARNING_MESSAGE);
+            AdminDialog.notice(this, "Chưa chọn báo cáo", "Hãy chọn một báo cáo trước khi xử lý.", AdminDialog.Kind.WARNING);
             return;
         }
         int modelRow = table.convertRowIndexToModel(row);
         if (!"PENDING".equals(AdminData.text(reports.get(modelRow), "status"))) {
-            JOptionPane.showMessageDialog(this, "Báo cáo này đã được xử lý.");
+            AdminDialog.notice(this, "Báo cáo đã xử lý", "Chỉ có thể cập nhật báo cáo đang chờ xử lý.", AdminDialog.Kind.INFO);
             return;
         }
         onStatusChange.accept(AdminData.number(reports.get(modelRow), "id"), status);

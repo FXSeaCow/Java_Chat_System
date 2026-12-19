@@ -140,6 +140,8 @@ public final class ChatPanel extends JPanel {
     private final Map<Long, String> senderNames = new HashMap<>();
     private final Map<Long, String> senderAvatarUrls = new HashMap<>();
     private final java.util.Set<Long> selectedMessageIds = new java.util.LinkedHashSet<>();
+    private final JPanel notices = new JPanel(new BorderLayout());
+    final UnreadSummaryPanel unreadSummary = new UnreadSummaryPanel(this);
     private final JPanel selectionBar = new JPanel(new BorderLayout());
     private final JLabel selectionCount = new JLabel();
     private final JButton deleteSelected = new ActionButton("Xóa phía tôi", ActionButton.Style.DANGER);
@@ -222,7 +224,9 @@ public final class ChatPanel extends JPanel {
         selectionActions.add(deleteSelected);
         selectionActions.add(recallSelected);
         selectionBar.add(selectionActions, BorderLayout.EAST);
-        body.add(selectionBar, BorderLayout.NORTH);
+        notices.add(unreadSummary, BorderLayout.CENTER);
+        notices.add(selectionBar, BorderLayout.SOUTH);
+        body.add(notices, BorderLayout.NORTH);
         updateSelectionBar();
         body.add(scroll, BorderLayout.CENTER);
         add(body, BorderLayout.CENTER);
@@ -288,6 +292,7 @@ public final class ChatPanel extends JPanel {
     public void setConversationBlocked(long conversationId, boolean blocked) {
         if (conversationId != conversationId()) return;
         conversationBlocked = blocked;
+        if (blocked) unreadSummary.dismiss();
         boolean group = conversation != null && conversation.conversation().type() == ConversationType.GROUP;
         groupInfo.setVisible(!blocked);
         blockedNotice.setText(group ? "Bạn đã rời nhóm. Bạn chỉ có thể xem lịch sử trò chuyện."
@@ -401,6 +406,7 @@ public final class ChatPanel extends JPanel {
         boolean changed = conversationId() != item.conversation().id();
         conversation = item;
         if (changed) {
+            unreadSummary.dismiss();
             conversationBlocked = false;
             groupInfo.setVisible(true);
             composer.setEditable(true);
@@ -608,7 +614,7 @@ public final class ChatPanel extends JPanel {
         searchOpen = visible;
         if (!visible) historySearch.setSearchState(false, false);
         body.removeAll();
-        body.add(selectionBar, BorderLayout.NORTH);
+        if (!visible) body.add(notices, BorderLayout.NORTH);
         body.add(visible ? historySearch : scroll, BorderLayout.CENTER);
         south.setVisible(!visible);
         body.revalidate();
@@ -923,7 +929,7 @@ public final class ChatPanel extends JPanel {
         return markers;
     }
 
-    private String senderName(Long id, String fallback) {
+    String senderName(Long id, String fallback) {
         return nicknames.getOrDefault(id, senderNames.getOrDefault(id, fallback));
     }
 

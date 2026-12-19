@@ -4,7 +4,7 @@ public final class AiDtos {
     private AiDtos() {
     }
 
-    public enum Action { SUGGEST, REWRITE }
+    public enum Action { SUGGEST, REWRITE, SUMMARIZE }
 
     public record ChatRequest(Long conversationId, String prompt, Action action) {
     }
